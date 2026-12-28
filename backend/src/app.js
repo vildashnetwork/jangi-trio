@@ -4,7 +4,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import pinoHttp from 'pino-http';
 import { errorHandler, notFound } from './middleware/errors.js';
-import { createAuthRouter } from './routes/auth.js';
+import { createAuthRouter, createGoogleCallbackRouter } from './routes/auth.js';
 import { createJangiRouter } from './routes/jangi.js';
 import { createContributionRouter } from './routes/contributions.js';
 import { createSavingsRouter } from './routes/savings.js';
@@ -33,6 +33,7 @@ export function createApp(env) {
   if (env.NODE_ENV !== 'test') app.use(pinoHttp({ redact: ['req.headers.authorization'] }));
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
   app.use('/api/auth', createAuthRouter(env));
+  app.use('/api', createGoogleCallbackRouter(env));
   app.use('/api/jangi', createJangiRouter(env));
   app.use('/api/contributions', createContributionRouter(env));
   app.use('/api/savings', createSavingsRouter(env));

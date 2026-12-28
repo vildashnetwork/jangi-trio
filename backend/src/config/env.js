@@ -8,6 +8,10 @@ const schema = z.object({
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32).optional(),
   GOOGLE_CLIENT_IDS: z.string().default(''),
+  GOOGLE_CLIENT_ID: z.string().default(''),
+  GOOGLE_CLIENT_SECRET: z.string().default(''),
+  GOOGLE_REDIRECT_URI: z.string().default('https://jangi-trio.onrender.com/api/google/callback'),
+  GOOGLE_APP_REDIRECT_URI: z.string().default('jangi://auth/callback'),
   CORS_ORIGIN: z.string().default('http://localhost:8081'),
 });
 
