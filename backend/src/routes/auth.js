@@ -60,6 +60,7 @@ export function createAuthRouter(env, { oauthAttempts = GoogleOAuthAttempt } = {
     const providerState = randomState();
     await oauthAttempts.create({
       stateHash: hash(providerState),
+      nonce: parsed.data,
       nonceHash: hash(parsed.data),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     });
@@ -169,9 +170,15 @@ export function createAuthRouter(env, { oauthAttempts = GoogleOAuthAttempt } = {
   return router;
 }
 
-export function createGoogleCallbackRouter(env, { oauthAttempts = GoogleOAuthAttempt } = {}) {
+export function createGoogleCallbackRouter(env, {
+  oauthAttempts = GoogleOAuthAttempt,
+  googleClient,
+  users = User,
+  memberships = Membership,
+  loginCodes = GoogleLoginCode,
+} = {}) {
   const router = Router();
-  const google = new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined, env.GOOGLE_CLIENT_SECRET || undefined, env.GOOGLE_REDIRECT_URI);
+  const google = googleClient || new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined, env.GOOGLE_CLIENT_SECRET || undefined, env.GOOGLE_REDIRECT_URI);
   const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
   router.get('/google/callback', async (req, res) => {
@@ -209,32 +216,32 @@ export function createGoogleCallbackRouter(env, { oauthAttempts = GoogleOAuthAtt
       redirect.searchParams.set('error', 'verified_email_required');
       return res.redirect(302, redirect.toString());
     }
-    let user = await User.findOne({ googleSubject: payload.sub });
+    let user = await users.findOne({ googleSubject: payload.sub });
     if (!user) {
-      user = await User.findOne({ email: payload.email.toLowerCase() });
+      user = await users.findOne({ email: payload.email.toLowerCase() });
       if (user) user.googleSubject = payload.sub;
     }
-    if (!user) user = new User({ googleSubject: payload.sub, email: payload.email, name: payload.name || payload.email, picture: payload.picture });
+    if (!user) user = new users({ googleSubject: payload.sub, email: payload.email, name: payload.name || payload.email, picture: payload.picture });
     else {
       user.name = payload.name || user.name;
       user.picture = payload.picture || user.picture;
     }
     await user.save();
-    await Membership.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
+    await memberships.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
     if (user.status === 'suspended') {
       redirect.searchParams.set('error', 'membership_unavailable');
       return res.redirect(302, redirect.toString());
     }
 
     const code = crypto.randomBytes(32).toString('base64url');
-    await GoogleLoginCode.create({
+    await loginCodes.create({
       codeHash: hash(code),
       stateHash: attempt.nonceHash,
       user: user._id,
       expiresAt: new Date(Date.now() + 2 * 60 * 1000),
     });
     redirect.searchParams.set('code', code);
-    redirect.searchParams.set('state', state.nonce);
+    redirect.searchParams.set('state', attempt.nonce);
     res.redirect(302, redirect.toString());
   });
 
