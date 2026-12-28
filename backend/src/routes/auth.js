@@ -1,8 +1,11 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
+import { requireAuth } from '../middleware/auth.js';
 import User from '../models/User.js';
 import Membership from '../models/Membership.js';
 import JangiPlan from '../models/JangiPlan.js';
@@ -14,6 +17,38 @@ const registerSchema = z.object({
   planCode: z.enum(['FULL', 'HALF']),
   picture: z.string().url().optional(),
 });
+const emailLoginSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(254),
+  password: z.string().min(1).max(128),
+});
+const emailRegisterSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(254),
+  name: z.string().trim().min(2).max(100),
+  password: z.string().min(8).max(128),
+});
+const emailPasswordSchema = z.object({
+  currentPassword: z.string().max(128).optional(),
+  newPassword: z.string().min(8).max(128),
+});
+const scrypt = promisify(crypto.scrypt);
+const passwordKeyLength = 64;
+const dummyPasswordHash = `scrypt$16384$8$1$${Buffer.alloc(16).toString('base64url')}$${Buffer.alloc(passwordKeyLength).toString('base64url')}`;
+
+async function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const key = await scrypt(password, salt, passwordKeyLength, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  return `scrypt$16384$8$1$${salt.toString('base64url')}$${key.toString('base64url')}`;
+}
+
+async function verifyPassword(password, encodedHash) {
+  const [algorithm, n, r, p, saltValue, keyValue, extra] = encodedHash?.split('$') || [];
+  if (algorithm !== 'scrypt' || n !== '16384' || r !== '8' || p !== '1' || !saltValue || !keyValue || extra) return false;
+  const salt = Buffer.from(saltValue, 'base64url');
+  const expected = Buffer.from(keyValue, 'base64url');
+  if (salt.length !== 16 || expected.length !== passwordKeyLength) return false;
+  const actual = await scrypt(password, salt, passwordKeyLength, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  return crypto.timingSafeEqual(actual, expected);
+}
 
 function isAllowedAppRedirect(uri, configuredUri) {
   if (uri === configuredUri) return true;
@@ -38,13 +73,29 @@ function isAllowedAppRedirect(uri, configuredUri) {
     || octets[0] === 127;
 }
 
-export function createAuthRouter(env) {
+export function createAuthRouter(env, { users = User, memberships = Membership } = {}) {
   const router = Router();
+  const emailAuthLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : 'invalid-email',
+    handler: (_req, res) => res.status(429).json({ error: 'Too many email sign-in attempts. Try again later.' }),
+  });
   const google = new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined, env.GOOGLE_CLIENT_SECRET || undefined, env.GOOGLE_REDIRECT_URI);
   const refreshSecret = env.JWT_REFRESH_SECRET || env.JWT_ACCESS_SECRET;
   const googleConfigured = () => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REDIRECT_URI);
   const audience = () => [...new Set([env.GOOGLE_CLIENT_ID, ...env.GOOGLE_CLIENT_IDS.split(',')].map((value) => value.trim()).filter(Boolean))];
   const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
+  const publicUser = (user) => ({
+    id: user._id,
+    name: user.name,
+    email: user.email,
+    picture: user.picture,
+    status: user.status,
+    hasPassword: Boolean(user.passwordHash),
+  });
   const issueTokens = (user) => ({
     accessToken: jwt.sign({ sub: String(user._id), type: 'access' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' }),
     refreshToken: jwt.sign({ sub: String(user._id), type: 'refresh' }, refreshSecret, { expiresIn: '30d', algorithm: 'HS256' }),
@@ -52,13 +103,14 @@ export function createAuthRouter(env) {
 
   const findOrCreateGoogleUser = async (payload) => {
     if (!payload?.sub || !payload.email || payload.email_verified !== true) throw new AppError(401, 'Google identity must include a verified email');
-    let user = await User.findOne({ googleSubject: payload.sub });
+    let user = await users.findOne({ googleSubject: payload.sub }).select('+passwordHash');
     if (!user) {
-      user = await User.findOne({ email: payload.email.toLowerCase() });
+      user = await users.findOne({ email: payload.email.toLowerCase() }).select('+passwordHash');
+      if (user?.passwordHash) throw new AppError(409, 'This account uses email and password sign-in');
       if (user) user.googleSubject = payload.sub;
     }
     if (!user) {
-      user = new User({
+      user = new users({
         googleSubject: payload.sub,
         email: payload.email,
         name: payload.name || payload.email,
@@ -69,9 +121,72 @@ export function createAuthRouter(env) {
       user.picture = payload.picture || user.picture;
     }
     await user.save();
-    await Membership.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
+    await memberships.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
     return user;
   };
+
+  router.post('/email/register', emailAuthLimiter, async (req, res) => {
+    const parsed = emailRegisterSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    const existingUser = await users.findOne({ email: parsed.data.email });
+    if (existingUser) throw new AppError(409, 'An account with this email already exists. Sign in with its current method.');
+
+    const user = new users({
+      email: parsed.data.email,
+      name: parsed.data.name,
+      passwordHash: await hashPassword(parsed.data.password),
+    });
+    try {
+      await user.save();
+    } catch (error) {
+      if (error?.code === 11000) throw new AppError(409, 'An account with this email already exists. Sign in with its current method.');
+      throw error;
+    }
+    await memberships.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
+    const registrationToken = jwt.sign({ sub: String(user._id), type: 'registration' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' });
+    res.status(202).json({
+      needsRegistration: true,
+      membershipStatus: user.status,
+      registrationToken,
+      user: publicUser(user),
+    });
+  });
+
+  router.post('/email/login', emailAuthLimiter, async (req, res) => {
+    const parsed = emailLoginSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'Enter a valid email and password');
+    const user = await users.findOne({ email: parsed.data.email }).select('+passwordHash');
+    const passwordMatches = await verifyPassword(parsed.data.password, user?.passwordHash || dummyPasswordHash);
+    if (!user || !passwordMatches) {
+      throw new AppError(401, 'Invalid email or password');
+    }
+    if (user.status === 'suspended') throw new AppError(403, 'Membership is unavailable');
+
+    const userSummary = publicUser(user);
+    if (user.status !== 'approved') {
+      const registrationToken = jwt.sign({ sub: String(user._id), type: 'registration' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' });
+      return res.status(202).json({
+        needsRegistration: !user.phone,
+        membershipStatus: user.status,
+        registrationToken,
+        user: userSummary,
+      });
+    }
+    res.json({ user: userSummary, ...issueTokens(user) });
+  });
+
+  router.put('/email/password', requireAuth(env.JWT_ACCESS_SECRET, (id) => users.findById(id)), async (req, res) => {
+    const parsed = emailPasswordSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'New password must be at least 8 characters');
+    const user = await users.findById(req.user._id).select('+passwordHash');
+    if (!user) throw new AppError(401, 'Authentication required');
+    if (user.passwordHash && (!parsed.data.currentPassword || !(await verifyPassword(parsed.data.currentPassword, user.passwordHash)))) {
+      throw new AppError(401, 'Current password is incorrect');
+    }
+    user.passwordHash = await hashPassword(parsed.data.newPassword);
+    await user.save();
+    res.json({ hasPassword: true });
+  });
 
   router.get('/google/start', async (req, res) => {
     if (!googleConfigured()) throw new AppError(503, 'Google OAuth is not configured on the backend');
@@ -107,19 +222,19 @@ export function createAuthRouter(env) {
       expiresAt: { $gt: new Date() },
     });
     if (!login) throw new AppError(401, 'Google login code is invalid, expired, or already used');
-    const user = await User.findById(login.user);
+    const user = await users.findById(login.user).select('+passwordHash');
     if (!user || user.status === 'suspended') throw new AppError(403, 'Membership is unavailable');
-    const publicUser = { id: user._id, name: user.name, email: user.email, picture: user.picture, status: user.status };
+    const userSummary = publicUser(user);
     if (user.status !== 'approved') {
       const registrationToken = jwt.sign({ sub: String(user._id), type: 'registration' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' });
       return res.status(202).json({
         needsRegistration: !user.phone,
         membershipStatus: user.status,
         registrationToken,
-        user: publicUser,
+        user: userSummary,
       });
     }
-    res.json({ user: publicUser, ...issueTokens(user) });
+    res.json({ user: userSummary, ...issueTokens(user) });
   });
 
   router.post('/google', async (req, res) => {
@@ -128,15 +243,15 @@ export function createAuthRouter(env) {
     const ticket = await google.verifyIdToken({ idToken: req.body.idToken, audience: audience() });
     const payload = ticket.getPayload();
     const user = await findOrCreateGoogleUser(payload);
-    const membership = await Membership.findOne({ user: user._id });
+    const membership = await memberships.findOne({ user: user._id });
     if (user.status !== 'approved') {
       return res.status(202).json({
         needsRegistration: user.status === 'pending',
         membershipStatus: user.status,
-        user: { id: user._id, name: user.name, email: user.email, picture: user.picture },
+        user: publicUser(user),
       });
     }
-    res.json({ user, membership, ...issueTokens(user) });
+    res.json({ user: publicUser(user), membership, ...issueTokens(user) });
   });
 
   router.post('/register', async (req, res) => {
@@ -151,7 +266,7 @@ export function createAuthRouter(env) {
         throw new AppError(401, 'Registration session is invalid or expired');
       }
       if (payload.type !== 'registration') throw new AppError(401, 'Registration session is invalid');
-      user = await User.findOne({ _id: payload.sub, status: 'pending' });
+      user = await users.findOne({ _id: payload.sub, status: 'pending' });
     } else if (req.body?.idToken && audience().length) {
       let payload;
       try {
@@ -160,7 +275,7 @@ export function createAuthRouter(env) {
         throw new AppError(401, 'Invalid Google identity');
       }
       if (!payload?.email || payload.email_verified !== true) throw new AppError(401, 'Google identity must include a verified email');
-      user = await User.findOne({ googleSubject: payload.sub, email: payload.email.toLowerCase() });
+      user = await users.findOne({ googleSubject: payload.sub, email: payload.email.toLowerCase() });
     }
     if (!user) throw new AppError(401, 'Complete Google sign-in before registration');
     const { phone, planCode, picture } = parsed.data;
@@ -169,7 +284,7 @@ export function createAuthRouter(env) {
     await user.save();
     const plan = await JangiPlan.findOne({ code: planCode });
     if (!plan) throw new AppError(400, 'Selected Jangi plan is unavailable');
-    const membership = await Membership.findOneAndUpdate(
+    const membership = await memberships.findOneAndUpdate(
       { user: user._id },
       { phone, plan: plan._id, status: 'pending' },
       { new: true, upsert: true },
@@ -186,7 +301,7 @@ export function createAuthRouter(env) {
       throw new AppError(401, 'Invalid refresh token');
     }
     if (payload.type !== 'refresh') throw new AppError(401, 'Invalid refresh token');
-    const user = await User.findById(payload.sub);
+    const user = await users.findById(payload.sub);
     if (!user || user.status !== 'approved') throw new AppError(403, 'Membership not approved');
     res.json(issueTokens(user));
   });
@@ -247,7 +362,12 @@ export function createGoogleCallbackRouter(env, {
     }
     let user = await users.findOne({ googleSubject: payload.sub });
     if (!user) {
-      user = await users.findOne({ email: payload.email.toLowerCase() });
+      user = await users.findOne({ email: payload.email.toLowerCase() }).select('+passwordHash');
+      if (user?.passwordHash) {
+        redirect.searchParams.set('error', 'email_signin_required');
+        redirect.searchParams.set('state', state.nonce);
+        return res.redirect(302, redirect.toString());
+      }
       if (user) user.googleSubject = payload.sub;
     }
     if (!user) user = new users({ googleSubject: payload.sub, email: payload.email, name: payload.name || payload.email, picture: payload.picture });

@@ -1,7 +1,7 @@
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import pinoHttp from 'pino-http';
 import { errorHandler, notFound } from './middleware/errors.js';
 import { createAuthRouter, createGoogleCallbackRouter } from './routes/auth.js';
@@ -32,7 +32,7 @@ export function createApp(env, dependencies = {}) {
   app.use(express.json({ limit: '100kb' }));
   if (env.NODE_ENV !== 'test') app.use(pinoHttp({ redact: ['req.headers.authorization'] }));
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
-  app.use('/api/auth', createAuthRouter(env));
+  app.use('/api/auth', createAuthRouter(env, dependencies));
   app.use('/api', createGoogleCallbackRouter(env, dependencies));
   app.use('/api/jangi', createJangiRouter(env));
   app.use('/api/contributions', createContributionRouter(env));

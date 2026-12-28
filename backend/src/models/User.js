@@ -1,9 +1,10 @@
 import mongoose from 'mongoose';
 
 const schema = new mongoose.Schema({
-  googleSubject: { type: String, required: true, unique: true, index: true },
+  googleSubject: { type: String, unique: true, sparse: true },
   email: { type: String, required: true, lowercase: true, trim: true, unique: true },
   name: { type: String, required: true, trim: true },
+  passwordHash: { type: String, select: false },
   picture: String,
   phone: { type: String, trim: true },
   status: { type: String, enum: ['pending', 'approved', 'suspended'], default: 'pending', index: true },
@@ -16,6 +17,6 @@ const schema = new mongoose.Schema({
     savings: { type: Boolean, default: true },
   },
   biometricEnabled: { type: Boolean, default: false },
-}, { timestamps: true });
+}, { timestamps: true, autoIndex: false });
 
 export default mongoose.model('User', schema);

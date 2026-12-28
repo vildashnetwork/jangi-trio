@@ -110,7 +110,12 @@ test('Google callback returns the original app state and stores a one-time login
   const user = { _id: 'member-id', status: 'pending', phone: undefined, name: 'Member', email: 'member@example.com', save: async () => {} };
   class FakeUser {
     constructor(values) { Object.assign(this, values, user); }
-    static async findOne() { return null; }
+    static findOne() {
+      return {
+        select: async () => null,
+        then: (resolve) => resolve(null),
+      };
+    }
   }
   const server = createApp({
     NODE_ENV: 'test',
@@ -145,6 +150,199 @@ test('Google callback returns the original app state and stores a one-time login
     assert.ok(callback.searchParams.get('code'));
     assert.equal(savedCodes.length, 1);
     assert.equal(savedCodes[0].stateHash, crypto.createHash('sha256').update(nonce).digest('hex'));
+  } finally {
+    server.close();
+  }
+});
+
+test('email registration hashes passwords and email login issues tokens only for valid credentials', async () => {
+  let savedUser;
+  const query = (result) => ({
+    select: async () => result,
+    then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
+  });
+  class FakeUser {
+    constructor(values) {
+      Object.assign(this, { _id: 'email-member-id', status: 'pending' }, values);
+    }
+    async save() { savedUser = this; }
+    static findOne() { return query(savedUser || null); }
+    static findById() { return query(savedUser || null); }
+  }
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+  }, {
+    users: FakeUser,
+    memberships: { findOneAndUpdate: async () => ({}) },
+  }).listen(0);
+  const baseUrl = `http://localhost:${server.address().port}/api/auth/email`;
+  try {
+    const registration = await fetch(`${baseUrl}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: ' MEMBER@example.com ', name: 'Email Member', password: 'strong-password-123' }),
+    });
+    const registrationBody = await registration.json();
+    assert.equal(registration.status, 202);
+    assert.equal(savedUser.email, 'member@example.com');
+    assert.notEqual(savedUser.passwordHash, 'strong-password-123');
+    assert.match(savedUser.passwordHash, /^scrypt\$16384\$/);
+    assert.equal('passwordHash' in registrationBody.user, false);
+    assert.equal(jwt.verify(registrationBody.registrationToken, secret).type, 'registration');
+
+    savedUser.status = 'approved';
+    const login = await fetch(`${baseUrl}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'MEMBER@example.com', password: 'strong-password-123' }),
+    });
+    const loginBody = await login.json();
+    assert.equal(login.status, 200);
+    assert.equal(jwt.verify(loginBody.accessToken, secret).type, 'access');
+    assert.equal(loginBody.user.hasPassword, true);
+    assert.equal('passwordHash' in loginBody.user, false);
+
+    const unauthenticatedPasswordChange = await fetch(`${baseUrl}/password`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newPassword: 'another-strong-password' }),
+    });
+    assert.equal(unauthenticatedPasswordChange.status, 401);
+
+    const invalidPasswordChange = await fetch(`${baseUrl}/password`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${loginBody.accessToken}`,
+      },
+      body: JSON.stringify({ currentPassword: 'wrong-password', newPassword: 'another-strong-password' }),
+    });
+    assert.equal(invalidPasswordChange.status, 401);
+
+    const updatePassword = await fetch(`${baseUrl}/password`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${loginBody.accessToken}`,
+      },
+      body: JSON.stringify({ currentPassword: 'strong-password-123', newPassword: 'another-strong-password' }),
+    });
+    assert.equal(updatePassword.status, 200);
+
+    const updatedLogin = await fetch(`${baseUrl}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'member@example.com', password: 'another-strong-password' }),
+    });
+    assert.equal(updatedLogin.status, 200);
+
+    const invalidLogin = await fetch(`${baseUrl}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'member@example.com', password: 'wrong-password' }),
+    });
+    assert.equal(invalidLogin.status, 401);
+    assert.deepEqual(await invalidLogin.json(), { error: 'Invalid email or password' });
+  } finally {
+    server.close();
+  }
+});
+
+test('Google OAuth does not link an existing email-password account automatically', async () => {
+  const nonce = 'B'.repeat(40);
+  const providerState = jwt.sign({
+    type: 'google-oauth-state',
+    nonce,
+    redirectUri: 'jangi://auth/callback',
+  }, secret, { expiresIn: '5m' });
+  const query = (result) => ({
+    select: async () => result,
+    then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
+  });
+  class FakeUser {
+    static findOne(filter) {
+      return query(filter.googleSubject ? null : { passwordHash: 'stored-hash' });
+    }
+  }
+  let membershipUpdated = false;
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+    GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
+    GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
+    GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
+  }, {
+    googleClient: {
+      getToken: async () => ({ tokens: { id_token: 'verified-id-token' } }),
+      verifyIdToken: async () => ({ getPayload: () => ({
+        sub: 'google-subject',
+        email: 'member@example.com',
+        email_verified: true,
+        name: 'Member',
+      }) }),
+    },
+    users: FakeUser,
+    memberships: { findOneAndUpdate: async () => { membershipUpdated = true; } },
+    loginCodes: { create: async () => assert.fail('Email-password account must not receive a Google login code') },
+  }).listen(0);
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/google/callback?code=mock-authorization-code&state=${encodeURIComponent(providerState)}`, { redirect: 'manual' });
+    const redirect = new URL(response.headers.get('location'));
+    assert.equal(response.status, 302);
+    assert.equal(redirect.searchParams.get('error'), 'email_signin_required');
+    assert.equal(redirect.searchParams.get('state'), nonce);
+    assert.equal(membershipUpdated, false);
+  } finally {
+    server.close();
+  }
+});
+
+test('an approved Google member can add a password and then sign in with email', async () => {
+  const member = {
+    _id: 'google-member-id',
+    googleSubject: 'google-subject',
+    email: 'google-member@example.com',
+    name: 'Google Member',
+    status: 'approved',
+    save: async () => {},
+  };
+  const query = {
+    select: async () => member,
+    then: (resolve, reject) => Promise.resolve(member).then(resolve, reject),
+  };
+  class FakeUser {
+    static findById() { return query; }
+    static findOne() { return query; }
+  }
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+  }, { users: FakeUser }).listen(0);
+  const baseUrl = `http://localhost:${server.address().port}/api/auth`;
+  const accessToken = jwt.sign({ sub: member._id, type: 'access' }, secret, { expiresIn: '15m' });
+  try {
+    const addPassword = await fetch(`${baseUrl}/email/password`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ newPassword: 'new-google-member-password' }),
+    });
+    assert.equal(addPassword.status, 200);
+    assert.match(member.passwordHash, /^scrypt\$16384\$/);
+
+    const login = await fetch(`${baseUrl}/email/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: member.email, password: 'new-google-member-password' }),
+    });
+    assert.equal(login.status, 200);
   } finally {
     server.close();
   }

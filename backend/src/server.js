@@ -4,10 +4,26 @@ import mongoose from 'mongoose';
 import { loadEnv } from './config/env.js';
 import { createApp } from './app.js';
 import JangiPlan from './models/JangiPlan.js';
+import User from './models/User.js';
 
 const env = loadEnv();
 dns.setServers(['1.1.1.1', '8.8.8.8']);
 await mongoose.connect(env.MONGODB_URI);
+try {
+  await User.createCollection();
+} catch (error) {
+  if (error?.code !== 48) throw error;
+}
+const userIndexes = await User.collection.indexes();
+const googleSubjectIndex = userIndexes.find((index) => index.key.googleSubject === 1);
+if (googleSubjectIndex && (googleSubjectIndex.unique !== true || googleSubjectIndex.sparse !== true)) {
+  await User.collection.dropIndex(googleSubjectIndex.name);
+}
+await Promise.all([
+  User.collection.createIndex({ email: 1 }, { unique: true }),
+  User.collection.createIndex({ googleSubject: 1 }, { unique: true, sparse: true }),
+  User.collection.createIndex({ status: 1 }),
+]);
 await JangiPlan.bulkWrite([
   {
     updateOne: {
