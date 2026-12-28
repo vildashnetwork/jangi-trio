@@ -29,7 +29,8 @@ test('Google OAuth start uses the configured callback and signs a short-lived cl
     GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
   }).listen(0);
   const state = 'A'.repeat(40);
-  const response = await fetch(`http://localhost:${server.address().port}/api/auth/google/start?state=${state}`);
+  const redirectUri = 'jangi://auth/callback';
+  const response = await fetch(`http://localhost:${server.address().port}/api/auth/google/start?state=${state}&redirectUri=${encodeURIComponent(redirectUri)}`);
   const { authorizationUrl } = await response.json();
   const url = new URL(authorizationUrl);
   assert.equal(response.status, 200);
@@ -38,7 +39,7 @@ test('Google OAuth start uses the configured callback and signs a short-lived cl
   const signedState = jwt.verify(url.searchParams.get('state'), secret);
   assert.equal(signedState.type, 'google-oauth-state');
   assert.equal(signedState.nonce, state);
-  assert.equal(signedState.redirectUri, 'jangi://auth/callback');
+  assert.equal(signedState.redirectUri, redirectUri);
   assert.equal(url.searchParams.has('client_secret'), false);
   server.close();
 });
@@ -48,6 +49,27 @@ test('Google OAuth start reports missing backend credentials', async () => {
   const response = await fetch(`http://localhost:${server.address().port}/api/auth/google/start?state=${'A'.repeat(40)}`);
   assert.equal(response.status, 503);
   server.close();
+});
+
+test('Google OAuth start allows Expo Go callbacks but rejects arbitrary redirect URLs', async () => {
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+    GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
+    GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
+    GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
+  }).listen(0);
+  try {
+    const base = `http://localhost:${server.address().port}/api/auth/google/start?state=${'A'.repeat(40)}&redirectUri=`;
+    const expoGo = await fetch(`${base}${encodeURIComponent('exp://192.168.1.154:8081/--/auth/callback')}`);
+    const malicious = await fetch(`${base}${encodeURIComponent('https://attacker.example/callback')}`);
+    assert.equal(expoGo.status, 200);
+    assert.equal(malicious.status, 400);
+  } finally {
+    server.close();
+  }
 });
 
 test('Google callback route uses the registered app deep link for cancellation', async () => {
@@ -72,7 +94,7 @@ test('Google callback returns the original app state and stores a one-time login
   const providerState = jwt.sign({
     type: 'google-oauth-state',
     nonce,
-    redirectUri: 'jangi://auth/callback',
+    redirectUri: 'exp://192.168.1.154:8081/--/auth/callback',
   }, secret, { expiresIn: '5m' });
   const user = { _id: 'member-id', status: 'pending', phone: undefined, name: 'Member', email: 'member@example.com', save: async () => {} };
   class FakeUser {
@@ -106,7 +128,8 @@ test('Google callback returns the original app state and stores a one-time login
     const response = await fetch(`http://localhost:${server.address().port}/api/google/callback?code=mock-authorization-code&state=${encodeURIComponent(providerState)}`, { redirect: 'manual' });
     const callback = new URL(response.headers.get('location'));
     assert.equal(response.status, 302);
-    assert.equal(callback.protocol, 'jangi:');
+    assert.equal(callback.protocol, 'exp:');
+    assert.equal(callback.pathname, '/--/auth/callback');
     assert.equal(callback.searchParams.get('state'), nonce);
     assert.ok(callback.searchParams.get('code'));
     assert.equal(savedCodes.length, 1);

@@ -15,6 +15,29 @@ const registerSchema = z.object({
   picture: z.string().url().optional(),
 });
 
+function isAllowedAppRedirect(uri, configuredUri) {
+  if (uri === configuredUri) return true;
+  let redirect;
+  try {
+    redirect = new URL(uri);
+  } catch {
+    return false;
+  }
+  if (!['exp:', 'exps:'].includes(redirect.protocol)) return false;
+  if (!redirect.pathname.endsWith('/--/auth/callback') || redirect.search || redirect.hash || redirect.username || redirect.password) return false;
+
+  const host = redirect.hostname.toLowerCase();
+  const expoDomains = ['expo.dev', 'expo.io', 'exp.host', 'exp.direct'];
+  if (expoDomains.some((domain) => host === domain || host.endsWith(`.${domain}`))) return true;
+  if (host === 'localhost') return true;
+  const octets = host.split('.').map(Number);
+  if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return false;
+  return octets[0] === 10
+    || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31)
+    || (octets[0] === 192 && octets[1] === 168)
+    || octets[0] === 127;
+}
+
 export function createAuthRouter(env) {
   const router = Router();
   const google = new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined, env.GOOGLE_CLIENT_SECRET || undefined, env.GOOGLE_REDIRECT_URI);
@@ -52,12 +75,18 @@ export function createAuthRouter(env) {
 
   router.get('/google/start', async (req, res) => {
     if (!googleConfigured()) throw new AppError(503, 'Google OAuth is not configured on the backend');
-    const parsed = z.string().regex(/^[A-Za-z0-9]{40}$/).safeParse(req.query.state);
-    if (!parsed.success) throw new AppError(400, 'A valid OAuth state is required');
+    const parsed = z.object({
+      state: z.string().regex(/^[A-Za-z0-9]{40}$/),
+      redirectUri: z.string().min(1).max(500),
+    }).safeParse(req.query);
+    if (!parsed.success) throw new AppError(400, 'OAuth state and app callback URI are required');
+    if (!isAllowedAppRedirect(parsed.data.redirectUri, env.GOOGLE_APP_REDIRECT_URI)) {
+      throw new AppError(400, 'App callback URI is not allowed');
+    }
     const providerState = jwt.sign({
       type: 'google-oauth-state',
-      nonce: parsed.data,
-      redirectUri: env.GOOGLE_APP_REDIRECT_URI,
+      nonce: parsed.data.state,
+      redirectUri: parsed.data.redirectUri,
     }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' });
     const authorizationUrl = google.generateAuthUrl({
       access_type: 'online',
@@ -176,16 +205,7 @@ export function createGoogleCallbackRouter(env, {
   const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
   router.get('/google/callback', async (req, res) => {
-    const redirect = new URL(env.GOOGLE_APP_REDIRECT_URI);
-    const providerError = typeof req.query.error === 'string' ? req.query.error : null;
-    if (providerError) {
-      redirect.searchParams.set('error', providerError === 'access_denied' ? 'cancelled' : 'google_auth_failed');
-      return res.redirect(302, redirect.toString());
-    }
-    if (typeof req.query.code !== 'string' || typeof req.query.state !== 'string') {
-      throw new AppError(400, 'Google callback is missing its authorization code or state');
-    }
-
+    if (typeof req.query.state !== 'string') throw new AppError(400, 'Google callback state is required');
     let state;
     try {
       state = jwt.verify(req.query.state, env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
@@ -194,11 +214,20 @@ export function createGoogleCallbackRouter(env, {
     }
     if (
       state.type !== 'google-oauth-state'
-      || state.redirectUri !== env.GOOGLE_APP_REDIRECT_URI
+      || typeof state.redirectUri !== 'string'
+      || !isAllowedAppRedirect(state.redirectUri, env.GOOGLE_APP_REDIRECT_URI)
       || typeof state.nonce !== 'string'
     ) {
       throw new AppError(400, 'Google callback state is invalid');
     }
+
+    const redirect = new URL(state.redirectUri);
+    const providerError = typeof req.query.error === 'string' ? req.query.error : null;
+    if (providerError) {
+      redirect.searchParams.set('error', providerError === 'access_denied' ? 'cancelled' : 'google_auth_failed');
+      return res.redirect(302, redirect.toString());
+    }
+    if (typeof req.query.code !== 'string') throw new AppError(400, 'Google callback authorization code is required');
 
     let payload;
     try {

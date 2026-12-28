@@ -4,7 +4,7 @@ Base URL: `/api`
 
 ## Authentication
 
-- `GET /auth/google/start?state=<40-char-state>` — begin server-side Google OAuth.
+- `GET /auth/google/start?state=<40-char-state>&redirectUri=<app-callback>` — begin server-side Google OAuth. Expo Go uses its runtime `exp://` callback URI.
 - `GET /google/callback` — Render callback configured in the Google OAuth client; returns to the app with a one-use code.
 - `POST /auth/google/exchange` — exchange the one-use callback code and state for an app session or registration token.
 - `POST /auth/google` — legacy identity-token sign-in.
