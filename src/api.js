@@ -1,13 +1,15 @@
 import * as SecureStore from 'expo-secure-store';
+import { appConfig } from './config';
 
-export const API_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000/api';
+export const API_URL = appConfig.apiBaseUrl;
 
 export async function getSession() {
   const accessToken = await SecureStore.getItemAsync('accessToken');
   const refreshToken = await SecureStore.getItemAsync('refreshToken');
   const idToken = await SecureStore.getItemAsync('idToken');
+  const registrationToken = await SecureStore.getItemAsync('registrationToken');
   const user = await SecureStore.getItemAsync('user');
-  return { accessToken, refreshToken, idToken, user: user ? JSON.parse(user) : null };
+  return { accessToken, refreshToken, idToken, registrationToken, user: user ? JSON.parse(user) : null };
 }
 
 export async function saveSession(session) {
@@ -15,12 +17,13 @@ export async function saveSession(session) {
     session.accessToken && SecureStore.setItemAsync('accessToken', session.accessToken),
     session.refreshToken && SecureStore.setItemAsync('refreshToken', session.refreshToken),
     session.idToken && SecureStore.setItemAsync('idToken', session.idToken),
+    session.registrationToken && SecureStore.setItemAsync('registrationToken', session.registrationToken),
     session.user && SecureStore.setItemAsync('user', JSON.stringify(session.user)),
   ]);
 }
 
 export async function clearSession() {
-  await Promise.all(['accessToken', 'refreshToken', 'idToken', 'user'].map((key) => SecureStore.deleteItemAsync(key)));
+  await Promise.all(['accessToken', 'refreshToken', 'idToken', 'registrationToken', 'user'].map((key) => SecureStore.deleteItemAsync(key)));
 }
 
 export async function api(path, options = {}) {

@@ -8,15 +8,13 @@ import { palette } from '../src/theme';
 export default function Register() {
   const [phone, setPhone] = useState('');
   const [planCode, setPlanCode] = useState('FULL');
-  const [email, setEmail] = useState('');
-  const [idToken, setIdToken] = useState('');
+  const [registrationToken, setRegistrationToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     getSession().then((session) => {
-      setEmail(session.user?.email || '');
-      setIdToken(session.idToken || '');
+      setRegistrationToken(session.registrationToken || '');
     });
   }, []);
 
@@ -24,7 +22,7 @@ export default function Register() {
     setLoading(true);
     setError('');
     try {
-      await api('/auth/register', { method: 'POST', body: JSON.stringify({ phone, planCode, email, idToken }) });
+      await api('/auth/register', { method: 'POST', body: JSON.stringify({ phone, planCode, registrationToken }) });
       router.replace('/pending');
     } catch (err) {
       setError(err.message);

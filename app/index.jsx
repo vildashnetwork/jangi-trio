@@ -1,54 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
+import * as AuthSession from 'expo-auth-session';
+import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
 import { PrimaryButton, Card } from '../src/components';
 import { palette } from '../src/theme';
 import { api, getSession, saveSession } from '../src/api';
+import { appConfig } from '../src/config';
 
 WebBrowser.maybeCompleteAuthSession();
 
 export default function Onboarding() {
-  const clientIds = {
-    iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
-    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
-    webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-  };
-  const platformClientId = Platform.OS === 'android'
-    ? clientIds.androidClientId
-    : Platform.OS === 'ios'
-      ? clientIds.iosClientId
-      : clientIds.webClientId;
-
-  if (!platformClientId) {
-    return <GoogleSetupRequired />;
-  }
-
-  return <GoogleOnboarding clientIds={clientIds} />;
-}
-
-function GoogleSetupRequired() {
-  return (
-    <ScrollView contentContainerStyle={styles.page}>
-      <View style={styles.brandMark}><Text style={styles.brandText}>J</Text></View>
-      <Text style={styles.kicker}>PRIVATE MEMBER CIRCLE</Text>
-      <Text style={styles.title}>Grow together,{'\n'}with clarity.</Text>
-      <Card style={styles.featureCard}>
-        <Text style={styles.featureTitle}>Google sign-in needs setup</Text>
-        <Text style={styles.featureText}>
-          Add an OAuth client ID for {Platform.OS} to mobile/.env, then restart Expo with its cache cleared.
-          The ID must be created for this app in Google Cloud Console.
-        </Text>
-      </Card>
-    </ScrollView>
-  );
-}
-
-function GoogleOnboarding({ clientIds }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [request, response, promptAsync] = Google.useAuthRequest(clientIds);
 
   useEffect(() => {
     (async () => {
@@ -57,28 +22,48 @@ function GoogleOnboarding({ clientIds }) {
     })();
   }, []);
 
-  useEffect(() => {
-    if (response?.type !== 'success') return;
-    (async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const idToken = response.authentication?.idToken;
-        const result = await api('/auth/google', { method: 'POST', body: JSON.stringify({ idToken }) });
-        await saveSession({ idToken, user: result.user });
-        if (result.needsRegistration) router.replace('/register');
-        else if (result.membershipStatus === 'pending') router.replace('/pending');
-        else {
-          await saveSession({ accessToken: result.accessToken, refreshToken: result.refreshToken, user: result.user });
-          router.replace('/home');
-        }
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [response]);
+  const signIn = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const redirectUri = appConfig.googleRedirectUri;
+      const stateRequestConfig = {
+        clientId: 'jangi-mobile',
+        redirectUri,
+        responseType: AuthSession.ResponseType.Code,
+        scopes: [],
+        usePKCE: false,
+      };
+      const state = Array.from({ length: 4 }, () => new AuthSession.AuthRequest(stateRequestConfig).state).join('');
+      const start = await api(`/auth/google/start?state=${encodeURIComponent(state)}`);
+      const result = await WebBrowser.openAuthSessionAsync(start.authorizationUrl, redirectUri);
+      if (result.type !== 'success' || !result.url) return;
+
+      const callback = Linking.parse(result.url);
+      const params = callback.queryParams || {};
+      if (params.state !== state) throw new Error('Google sign-in state did not match');
+      if (params.error) throw new Error(`Google sign-in failed: ${params.error}`);
+      if (typeof params.code !== 'string') throw new Error('Google did not return a login code');
+
+      const session = await api('/auth/google/exchange', {
+        method: 'POST',
+        body: JSON.stringify({ code: params.code, state }),
+      });
+      await saveSession({
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+        registrationToken: session.registrationToken,
+        user: session.user,
+      });
+      if (session.needsRegistration) router.replace('/register');
+      else if (session.membershipStatus === 'pending') router.replace('/pending');
+      else router.replace('/home');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <ScrollView contentContainerStyle={styles.page}>
@@ -91,7 +76,7 @@ function GoogleOnboarding({ clientIds }) {
         <Text style={styles.featureText}>New accounts require invitation and administrator approval.</Text>
       </Card>
       {error ? <Text style={styles.error}>{error}</Text> : null}
-      <PrimaryButton label="Continue with Google" loading={loading} disabled={!request} onPress={() => promptAsync()} />
+      <PrimaryButton label="Continue with Google" loading={loading} onPress={signIn} />
     </ScrollView>
   );
 }
