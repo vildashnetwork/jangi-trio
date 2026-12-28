@@ -4,8 +4,11 @@ Base URL: `/api`
 
 ## Authentication
 
-- `POST /auth/google` — verify a Google identity token and identify or create a member.
-- `POST /auth/register` — complete registration with a verified Google identity token.
+- `GET /auth/google/start?state=<40-char-state>` — begin server-side Google OAuth.
+- `GET /google/callback` — Render callback configured in the Google OAuth client; returns to the app with a one-use code.
+- `POST /auth/google/exchange` — exchange the one-use callback code and state for an app session or registration token.
+- `POST /auth/google` — legacy identity-token sign-in.
+- `POST /auth/register` — complete registration with a short-lived registration token.
 - `POST /auth/refresh` — rotate an access token using a refresh token.
 
 Protected routes require `Authorization: Bearer <accessToken>`.
@@ -34,4 +37,4 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 
 ## Environment
 
-Copy `backend/.env.example` to `.env` and configure MongoDB, JWT secrets, Google client IDs, and CORS origins.
+Copy `backend/.env.example` to `.env` and configure MongoDB, JWT secrets, Google web OAuth client ID and secret, Google callback URI, and CORS origins. If the mobile app starts sign-in against a local backend while Google returns to Render, configure both backends with the same MongoDB database so the one-time OAuth state and code can be exchanged. The client secret belongs only in the backend environment, never in the mobile app.

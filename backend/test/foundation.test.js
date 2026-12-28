@@ -16,6 +16,56 @@ test('health and 404', async () => {
   server.close();
 });
 
+test('Google OAuth start uses the configured Render callback and stores the one-time state', async () => {
+  const createdAttempts = [];
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+    GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
+    GOOGLE_CLIENT_IDS: 'web-client.apps.googleusercontent.com',
+    GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
+    GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
+  }, { oauthAttempts: { create: async (attempt) => createdAttempts.push(attempt) } }).listen(0);
+  const state = 'A'.repeat(40);
+  const response = await fetch(`http://localhost:${server.address().port}/api/auth/google/start?state=${state}`);
+  const { authorizationUrl } = await response.json();
+  const url = new URL(authorizationUrl);
+  assert.equal(response.status, 200);
+  assert.equal(url.searchParams.get('client_id'), 'web-client.apps.googleusercontent.com');
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://jangi-trio.onrender.com/api/google/callback');
+  assert.ok(url.searchParams.get('state'));
+  assert.equal(url.searchParams.has('client_secret'), false);
+  assert.equal(createdAttempts.length, 1);
+  assert.ok(createdAttempts[0].stateHash);
+  assert.ok(createdAttempts[0].nonceHash);
+  server.close();
+});
+
+test('Google OAuth start reports missing backend credentials', async () => {
+  const server = createApp({ NODE_ENV: 'test', CORS_ORIGIN: 'http://a', JWT_ACCESS_SECRET: secret }).listen(0);
+  const response = await fetch(`http://localhost:${server.address().port}/api/auth/google/start?state=${'A'.repeat(40)}`);
+  assert.equal(response.status, 503);
+  server.close();
+});
+
+test('Google callback route uses the registered app deep link for cancellation', async () => {
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+    GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
+    GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
+    GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
+  }).listen(0);
+  const response = await fetch(`http://localhost:${server.address().port}/api/google/callback?error=access_denied`, { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.match(response.headers.get('location'), /^jangi:\/\/auth\/callback\?error=cancelled$/);
+  server.close();
+});
+
 test('auth rejects missing token and unapproved members', async () => {
   const pending = requireAuth(secret, async () => ({ status: 'pending' }));
   await assert.rejects(pending({ headers: {} }, {}, () => {}), { status: 401 });

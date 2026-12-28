@@ -18,7 +18,7 @@ import SavingsAccount from './models/SavingsAccount.js';
 import AssistanceRequest from './models/AssistanceRequest.js';
 import { requireAuth, requirePermission } from './middleware/auth.js';
 
-export function createApp(env) {
+export function createApp(env, dependencies = {}) {
   const app = express();
   app.use(helmet());
   app.use(cors({
@@ -32,8 +32,8 @@ export function createApp(env) {
   app.use(express.json({ limit: '100kb' }));
   if (env.NODE_ENV !== 'test') app.use(pinoHttp({ redact: ['req.headers.authorization'] }));
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
-  app.use('/api/auth', createAuthRouter(env));
-  app.use('/api', createGoogleCallbackRouter(env));
+  app.use('/api/auth', createAuthRouter(env, dependencies));
+  app.use('/api', createGoogleCallbackRouter(env, dependencies));
   app.use('/api/jangi', createJangiRouter(env));
   app.use('/api/contributions', createContributionRouter(env));
   app.use('/api/savings', createSavingsRouter(env));
