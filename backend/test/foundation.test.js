@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { createApp } from '../src/app.js';
 import { requireAuth, requirePermission } from '../src/middleware/auth.js';
 import JangiPlan from '../src/models/JangiPlan.js';
+import { ensureInitialAdmin } from '../src/services/bootstrapAdmin.js';
 
 const secret = 'x'.repeat(32);
 const req = () => ({ headers: { authorization: `Bearer ${jwt.sign({ sub: '1' }, secret)}` } });
@@ -281,6 +282,36 @@ test('first email signup becomes admin and later email signups remain pending', 
   } finally {
     server.close();
   }
+});
+
+test('startup promotes the oldest existing account when no bootstrap admin exists', async () => {
+  const firstUser = {
+    _id: 'oldest-user',
+    status: 'pending',
+    save: async () => {},
+  };
+  let bootstrapUserId;
+  const users = {
+    findOne(filter) {
+      return {
+        sort: async () => (filter.roles ? null : firstUser),
+      };
+    },
+  };
+  const bootstrapAdmins = {
+    createCollection: async () => {},
+    findById: async () => (bootstrapUserId ? { user: bootstrapUserId } : null),
+    findOneAndUpdate: async (_filter, update) => {
+      if (!bootstrapUserId) bootstrapUserId = update.$setOnInsert.user;
+      return { user: bootstrapUserId };
+    },
+  };
+
+  await ensureInitialAdmin({ users, bootstrapAdmins });
+  assert.equal(bootstrapUserId, firstUser._id);
+  assert.equal(firstUser.status, 'approved');
+  assert.deepEqual(firstUser.roles, ['president_admin']);
+  assert.deepEqual(firstUser.permissions, ['*']);
 });
 
 test('Google OAuth does not link an existing email-password account automatically', async () => {
