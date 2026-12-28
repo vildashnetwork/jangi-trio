@@ -5,6 +5,7 @@ import { loadEnv } from './config/env.js';
 import { createApp } from './app.js';
 import JangiPlan from './models/JangiPlan.js';
 import User from './models/User.js';
+import { ensureInitialAdmin } from './services/bootstrapAdmin.js';
 
 const env = loadEnv();
 dns.setServers(['1.1.1.1', '8.8.8.8']);
@@ -24,6 +25,7 @@ await Promise.all([
   User.collection.createIndex({ googleSubject: 1 }, { unique: true, sparse: true }),
   User.collection.createIndex({ status: 1 }),
 ]);
+await ensureInitialAdmin();
 await JangiPlan.bulkWrite([
   {
     updateOne: {

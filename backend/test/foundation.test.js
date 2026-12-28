@@ -136,6 +136,10 @@ test('Google callback returns the original app state and stores a one-time login
       }) }),
     },
     users: FakeUser,
+    bootstrapAdmins: {
+      findById: async () => null,
+      findOneAndUpdate: async (_filter, update) => ({ user: update.$setOnInsert.user }),
+    },
     memberships: { findOneAndUpdate: async () => ({}) },
     loginCodes: { create: async (record) => savedCodes.push(record) },
   }).listen(0);
@@ -155,26 +159,40 @@ test('Google callback returns the original app state and stores a one-time login
   }
 });
 
-test('email registration hashes passwords and email login issues tokens only for valid credentials', async () => {
-  let savedUser;
+test('first email signup becomes admin and later email signups remain pending', async () => {
+  const usersByEmail = new Map();
+  const usersById = new Map();
+  let nextId = 0;
+  let bootstrapUserId;
   const query = (result) => ({
     select: async () => result,
     then: (resolve, reject) => Promise.resolve(result).then(resolve, reject),
   });
   class FakeUser {
     constructor(values) {
-      Object.assign(this, { _id: 'email-member-id', status: 'pending' }, values);
+      Object.assign(this, { _id: `email-member-${++nextId}`, status: 'pending' }, values);
     }
-    async save() { savedUser = this; }
-    static findOne() { return query(savedUser || null); }
-    static findById() { return query(savedUser || null); }
+    async save() {
+      usersByEmail.set(this.email, this);
+      usersById.set(this._id, this);
+    }
+    static findOne(filter) { return query(usersByEmail.get(filter.email) || null); }
+    static findById(id) { return query(usersById.get(String(id)) || null); }
   }
+  const bootstrapAdmins = {
+    findById: async () => bootstrapUserId ? { user: bootstrapUserId } : null,
+    findOneAndUpdate: async (_filter, update) => {
+      if (!bootstrapUserId) bootstrapUserId = update.$setOnInsert.user;
+      return { user: bootstrapUserId };
+    },
+  };
   const server = createApp({
     NODE_ENV: 'test',
     CORS_ORIGIN: 'http://a',
     JWT_ACCESS_SECRET: secret,
   }, {
     users: FakeUser,
+    bootstrapAdmins,
     memberships: { findOneAndUpdate: async () => ({}) },
   }).listen(0);
   const baseUrl = `http://localhost:${server.address().port}/api/auth/email`;
@@ -185,14 +203,29 @@ test('email registration hashes passwords and email login issues tokens only for
       body: JSON.stringify({ email: ' MEMBER@example.com ', name: 'Email Member', password: 'strong-password-123' }),
     });
     const registrationBody = await registration.json();
-    assert.equal(registration.status, 202);
-    assert.equal(savedUser.email, 'member@example.com');
-    assert.notEqual(savedUser.passwordHash, 'strong-password-123');
-    assert.match(savedUser.passwordHash, /^scrypt\$16384\$/);
+    const firstUser = usersByEmail.get('member@example.com');
+    assert.equal(registration.status, 201);
+    assert.notEqual(firstUser.passwordHash, 'strong-password-123');
+    assert.match(firstUser.passwordHash, /^scrypt\$16384\$/);
+    assert.equal(firstUser.status, 'approved');
+    assert.deepEqual(firstUser.roles, ['president_admin']);
+    assert.deepEqual(firstUser.permissions, ['*']);
+    assert.equal(registrationBody.needsRegistration, false);
+    assert.equal(registrationBody.user.hasPassword, true);
     assert.equal('passwordHash' in registrationBody.user, false);
-    assert.equal(jwt.verify(registrationBody.registrationToken, secret).type, 'registration');
+    assert.equal(jwt.verify(registrationBody.accessToken, secret).type, 'access');
 
-    savedUser.status = 'approved';
+    const secondRegistration = await fetch(`${baseUrl}/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'second@example.com', name: 'Second Member', password: 'strong-password-456' }),
+    });
+    const secondRegistrationBody = await secondRegistration.json();
+    assert.equal(secondRegistration.status, 202);
+    assert.equal(usersByEmail.get('second@example.com').status, 'pending');
+    assert.equal(secondRegistrationBody.needsRegistration, true);
+    assert.equal(jwt.verify(secondRegistrationBody.registrationToken, secret).type, 'registration');
+
     const login = await fetch(`${baseUrl}/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

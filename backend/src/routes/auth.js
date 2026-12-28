@@ -10,6 +10,8 @@ import User from '../models/User.js';
 import Membership from '../models/Membership.js';
 import JangiPlan from '../models/JangiPlan.js';
 import GoogleLoginCode from '../models/GoogleLoginCode.js';
+import BootstrapAdmin from '../models/BootstrapAdmin.js';
+import { claimInitialAdmin } from '../services/bootstrapAdmin.js';
 import { AppError } from '../middleware/errors.js';
 
 const registerSchema = z.object({
@@ -73,7 +75,11 @@ function isAllowedAppRedirect(uri, configuredUri) {
     || octets[0] === 127;
 }
 
-export function createAuthRouter(env, { users = User, memberships = Membership } = {}) {
+export function createAuthRouter(env, {
+  users = User,
+  memberships = Membership,
+  bootstrapAdmins = BootstrapAdmin,
+} = {}) {
   const router = Router();
   const emailAuthLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -121,6 +127,7 @@ export function createAuthRouter(env, { users = User, memberships = Membership }
       user.picture = payload.picture || user.picture;
     }
     await user.save();
+    await claimInitialAdmin(user, bootstrapAdmins);
     await memberships.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
     return user;
   };
@@ -142,7 +149,16 @@ export function createAuthRouter(env, { users = User, memberships = Membership }
       if (error?.code === 11000) throw new AppError(409, 'An account with this email already exists. Sign in with its current method.');
       throw error;
     }
+    const isInitialAdmin = await claimInitialAdmin(user, bootstrapAdmins);
     await memberships.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
+    if (isInitialAdmin) {
+      return res.status(201).json({
+        needsRegistration: false,
+        membershipStatus: 'approved',
+        user: publicUser(user),
+        ...issueTokens(user),
+      });
+    }
     const registrationToken = jwt.sign({ sub: String(user._id), type: 'registration' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' });
     res.status(202).json({
       needsRegistration: true,
@@ -314,6 +330,7 @@ export function createGoogleCallbackRouter(env, {
   users = User,
   memberships = Membership,
   loginCodes = GoogleLoginCode,
+  bootstrapAdmins = BootstrapAdmin,
 } = {}) {
   const router = Router();
   const google = googleClient || new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined, env.GOOGLE_CLIENT_SECRET || undefined, env.GOOGLE_REDIRECT_URI);
@@ -376,6 +393,7 @@ export function createGoogleCallbackRouter(env, {
       user.picture = payload.picture || user.picture;
     }
     await user.save();
+    await claimInitialAdmin(user, bootstrapAdmins);
     await memberships.findOneAndUpdate({ user: user._id }, { $setOnInsert: { user: user._id } }, { upsert: true, new: true });
     if (user.status === 'suspended') {
       redirect.searchParams.set('error', 'membership_unavailable');
