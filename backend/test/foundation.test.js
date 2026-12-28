@@ -66,6 +66,9 @@ test('Google OAuth start allows Expo Go callbacks but rejects arbitrary redirect
     const expoGo = await fetch(`${base}${encodeURIComponent('exp://192.168.1.154:8081/--/auth/callback')}`);
     const malicious = await fetch(`${base}${encodeURIComponent('https://attacker.example/callback')}`);
     assert.equal(expoGo.status, 200);
+    const { authorizationUrl } = await expoGo.json();
+    const signedState = jwt.verify(new URL(authorizationUrl).searchParams.get('state'), secret);
+    assert.equal(signedState.redirectUri, 'exp://192.168.1.154:8081/--/auth/callback');
     assert.equal(malicious.status, 400);
   } finally {
     server.close();
@@ -73,6 +76,11 @@ test('Google OAuth start allows Expo Go callbacks but rejects arbitrary redirect
 });
 
 test('Google callback route uses the registered app deep link for cancellation', async () => {
+  const signedState = jwt.sign({
+    type: 'google-oauth-state',
+    nonce: 'A'.repeat(40),
+    redirectUri: 'jangi://auth/callback',
+  }, secret, { expiresIn: '5m' });
   const server = createApp({
     NODE_ENV: 'test',
     CORS_ORIGIN: 'http://a',
@@ -82,10 +90,13 @@ test('Google callback route uses the registered app deep link for cancellation',
     GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
     GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
   }).listen(0);
-  const response = await fetch(`http://localhost:${server.address().port}/api/google/callback?error=access_denied`, { redirect: 'manual' });
-  assert.equal(response.status, 302);
-  assert.match(response.headers.get('location'), /^jangi:\/\/auth\/callback\?error=cancelled$/);
-  server.close();
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/google/callback?error=access_denied&state=${encodeURIComponent(signedState)}`, { redirect: 'manual' });
+    assert.equal(response.status, 302);
+    assert.match(response.headers.get('location'), /^jangi:\/\/auth\/callback\?error=cancelled&state=/);
+  } finally {
+    server.close();
+  }
 });
 
 test('Google callback returns the original app state and stores a one-time login code', async () => {

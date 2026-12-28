@@ -225,6 +225,7 @@ export function createGoogleCallbackRouter(env, {
     const providerError = typeof req.query.error === 'string' ? req.query.error : null;
     if (providerError) {
       redirect.searchParams.set('error', providerError === 'access_denied' ? 'cancelled' : 'google_auth_failed');
+      redirect.searchParams.set('state', state.nonce);
       return res.redirect(302, redirect.toString());
     }
     if (typeof req.query.code !== 'string') throw new AppError(400, 'Google callback authorization code is required');
