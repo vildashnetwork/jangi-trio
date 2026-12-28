@@ -37,4 +37,4 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 
 ## Environment
 
-Copy `backend/.env.example` to `.env` and configure MongoDB, JWT secrets, Google web OAuth client ID and secret, Google callback URI, and CORS origins. If the mobile app starts sign-in against a local backend while Google returns to Render, configure both backends with the same MongoDB database so the one-time OAuth state and code can be exchanged. The client secret belongs only in the backend environment, never in the mobile app.
+Copy `backend/.env.example` to `.env` and configure MongoDB, JWT secrets, Google web OAuth client ID and secret, Google callback URI, and CORS origins. If the mobile app starts sign-in against a local backend while Google returns to Render, configure both backends with the same MongoDB database so the one-time login code can be exchanged. The client secret belongs only in the backend environment, never in the mobile app.

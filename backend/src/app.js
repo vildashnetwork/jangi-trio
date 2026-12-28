@@ -32,7 +32,7 @@ export function createApp(env, dependencies = {}) {
   app.use(express.json({ limit: '100kb' }));
   if (env.NODE_ENV !== 'test') app.use(pinoHttp({ redact: ['req.headers.authorization'] }));
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
-  app.use('/api/auth', createAuthRouter(env, dependencies));
+  app.use('/api/auth', createAuthRouter(env));
   app.use('/api', createGoogleCallbackRouter(env, dependencies));
   app.use('/api/jangi', createJangiRouter(env));
   app.use('/api/contributions', createContributionRouter(env));

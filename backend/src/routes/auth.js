@@ -6,7 +6,6 @@ import { z } from 'zod';
 import User from '../models/User.js';
 import Membership from '../models/Membership.js';
 import JangiPlan from '../models/JangiPlan.js';
-import GoogleOAuthAttempt from '../models/GoogleOAuthAttempt.js';
 import GoogleLoginCode from '../models/GoogleLoginCode.js';
 import { AppError } from '../middleware/errors.js';
 
@@ -16,15 +15,13 @@ const registerSchema = z.object({
   picture: z.string().url().optional(),
 });
 
-export function createAuthRouter(env, { oauthAttempts = GoogleOAuthAttempt } = {}) {
+export function createAuthRouter(env) {
   const router = Router();
   const google = new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined, env.GOOGLE_CLIENT_SECRET || undefined, env.GOOGLE_REDIRECT_URI);
   const refreshSecret = env.JWT_REFRESH_SECRET || env.JWT_ACCESS_SECRET;
   const googleConfigured = () => Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REDIRECT_URI);
   const audience = () => [...new Set([env.GOOGLE_CLIENT_ID, ...env.GOOGLE_CLIENT_IDS.split(',')].map((value) => value.trim()).filter(Boolean))];
   const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
-  const randomState = () => crypto.randomBytes(32).toString('base64url');
-
   const issueTokens = (user) => ({
     accessToken: jwt.sign({ sub: String(user._id), type: 'access' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' }),
     refreshToken: jwt.sign({ sub: String(user._id), type: 'refresh' }, refreshSecret, { expiresIn: '30d', algorithm: 'HS256' }),
@@ -57,13 +54,11 @@ export function createAuthRouter(env, { oauthAttempts = GoogleOAuthAttempt } = {
     if (!googleConfigured()) throw new AppError(503, 'Google OAuth is not configured on the backend');
     const parsed = z.string().regex(/^[A-Za-z0-9]{40}$/).safeParse(req.query.state);
     if (!parsed.success) throw new AppError(400, 'A valid OAuth state is required');
-    const providerState = randomState();
-    await oauthAttempts.create({
-      stateHash: hash(providerState),
+    const providerState = jwt.sign({
+      type: 'google-oauth-state',
       nonce: parsed.data,
-      nonceHash: hash(parsed.data),
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-    });
+      redirectUri: env.GOOGLE_APP_REDIRECT_URI,
+    }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' });
     const authorizationUrl = google.generateAuthUrl({
       access_type: 'online',
       prompt: 'select_account',
@@ -171,7 +166,6 @@ export function createAuthRouter(env, { oauthAttempts = GoogleOAuthAttempt } = {
 }
 
 export function createGoogleCallbackRouter(env, {
-  oauthAttempts = GoogleOAuthAttempt,
   googleClient,
   users = User,
   memberships = Membership,
@@ -185,9 +179,6 @@ export function createGoogleCallbackRouter(env, {
     const redirect = new URL(env.GOOGLE_APP_REDIRECT_URI);
     const providerError = typeof req.query.error === 'string' ? req.query.error : null;
     if (providerError) {
-      if (typeof req.query.state === 'string') {
-        await oauthAttempts.findOneAndDelete({ stateHash: hash(req.query.state), expiresAt: { $gt: new Date() } });
-      }
       redirect.searchParams.set('error', providerError === 'access_denied' ? 'cancelled' : 'google_auth_failed');
       return res.redirect(302, redirect.toString());
     }
@@ -195,11 +186,19 @@ export function createGoogleCallbackRouter(env, {
       throw new AppError(400, 'Google callback is missing its authorization code or state');
     }
 
-    const attempt = await oauthAttempts.findOneAndDelete({
-      stateHash: hash(req.query.state),
-      expiresAt: { $gt: new Date() },
-    });
-    if (!attempt) throw new AppError(400, 'Google callback state is invalid or expired');
+    let state;
+    try {
+      state = jwt.verify(req.query.state, env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+    } catch {
+      throw new AppError(400, 'Google callback state is invalid or expired');
+    }
+    if (
+      state.type !== 'google-oauth-state'
+      || state.redirectUri !== env.GOOGLE_APP_REDIRECT_URI
+      || typeof state.nonce !== 'string'
+    ) {
+      throw new AppError(400, 'Google callback state is invalid');
+    }
 
     let payload;
     try {
@@ -236,12 +235,12 @@ export function createGoogleCallbackRouter(env, {
     const code = crypto.randomBytes(32).toString('base64url');
     await loginCodes.create({
       codeHash: hash(code),
-      stateHash: attempt.nonceHash,
+      stateHash: hash(state.nonce),
       user: user._id,
       expiresAt: new Date(Date.now() + 2 * 60 * 1000),
     });
     redirect.searchParams.set('code', code);
-    redirect.searchParams.set('state', attempt.nonce);
+    redirect.searchParams.set('state', state.nonce);
     res.redirect(302, redirect.toString());
   });
 

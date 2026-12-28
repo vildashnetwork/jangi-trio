@@ -17,8 +17,7 @@ test('health and 404', async () => {
   server.close();
 });
 
-test('Google OAuth start uses the configured Render callback and stores the one-time state', async () => {
-  const createdAttempts = [];
+test('Google OAuth start uses the configured callback and signs a short-lived client state', async () => {
   const server = createApp({
     NODE_ENV: 'test',
     CORS_ORIGIN: 'http://a',
@@ -28,7 +27,7 @@ test('Google OAuth start uses the configured Render callback and stores the one-
     GOOGLE_CLIENT_IDS: 'web-client.apps.googleusercontent.com',
     GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
     GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
-  }, { oauthAttempts: { create: async (attempt) => createdAttempts.push(attempt) } }).listen(0);
+  }).listen(0);
   const state = 'A'.repeat(40);
   const response = await fetch(`http://localhost:${server.address().port}/api/auth/google/start?state=${state}`);
   const { authorizationUrl } = await response.json();
@@ -36,11 +35,11 @@ test('Google OAuth start uses the configured Render callback and stores the one-
   assert.equal(response.status, 200);
   assert.equal(url.searchParams.get('client_id'), 'web-client.apps.googleusercontent.com');
   assert.equal(url.searchParams.get('redirect_uri'), 'https://jangi-trio.onrender.com/api/google/callback');
-  assert.ok(url.searchParams.get('state'));
+  const signedState = jwt.verify(url.searchParams.get('state'), secret);
+  assert.equal(signedState.type, 'google-oauth-state');
+  assert.equal(signedState.nonce, state);
+  assert.equal(signedState.redirectUri, 'jangi://auth/callback');
   assert.equal(url.searchParams.has('client_secret'), false);
-  assert.equal(createdAttempts.length, 1);
-  assert.ok(createdAttempts[0].stateHash);
-  assert.ok(createdAttempts[0].nonceHash);
   server.close();
 });
 
@@ -70,6 +69,11 @@ test('Google callback route uses the registered app deep link for cancellation',
 test('Google callback returns the original app state and stores a one-time login code', async () => {
   const nonce = 'A'.repeat(40);
   const savedCodes = [];
+  const providerState = jwt.sign({
+    type: 'google-oauth-state',
+    nonce,
+    redirectUri: 'jangi://auth/callback',
+  }, secret, { expiresIn: '5m' });
   const user = { _id: 'member-id', status: 'pending', phone: undefined, name: 'Member', email: 'member@example.com', save: async () => {} };
   class FakeUser {
     constructor(values) { Object.assign(this, values, user); }
@@ -84,12 +88,6 @@ test('Google callback returns the original app state and stores a one-time login
     GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
     GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
   }, {
-    oauthAttempts: {
-      findOneAndDelete: async (filter) => ({
-        nonce,
-        nonceHash: crypto.createHash('sha256').update(nonce).digest('hex'),
-      }),
-    },
     googleClient: {
       getToken: async () => ({ tokens: { id_token: 'verified-id-token' } }),
       verifyIdToken: async () => ({ getPayload: () => ({
@@ -104,15 +102,18 @@ test('Google callback returns the original app state and stores a one-time login
     loginCodes: { create: async (record) => savedCodes.push(record) },
   }).listen(0);
 
-  const response = await fetch(`http://localhost:${server.address().port}/api/google/callback?code=mock-authorization-code&state=mock-provider-state`, { redirect: 'manual' });
-  const callback = new URL(response.headers.get('location'));
-  assert.equal(response.status, 302);
-  assert.equal(callback.protocol, 'jangi:');
-  assert.equal(callback.searchParams.get('state'), nonce);
-  assert.ok(callback.searchParams.get('code'));
-  assert.equal(savedCodes.length, 1);
-  assert.equal(savedCodes[0].stateHash, crypto.createHash('sha256').update(nonce).digest('hex'));
-  server.close();
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/google/callback?code=mock-authorization-code&state=${encodeURIComponent(providerState)}`, { redirect: 'manual' });
+    const callback = new URL(response.headers.get('location'));
+    assert.equal(response.status, 302);
+    assert.equal(callback.protocol, 'jangi:');
+    assert.equal(callback.searchParams.get('state'), nonce);
+    assert.ok(callback.searchParams.get('code'));
+    assert.equal(savedCodes.length, 1);
+    assert.equal(savedCodes[0].stateHash, crypto.createHash('sha256').update(nonce).digest('hex'));
+  } finally {
+    server.close();
+  }
 });
 
 test('auth rejects missing token and unapproved members', async () => {
