@@ -35,6 +35,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - `PATCH /jangi/cycles/:id` edits the name and/or dates of a planned or active cycle (president administrator only). Dates are locked after draws, payments, payouts, or ballots exist; active-cycle dates must continue to include today.
 - `DELETE /jangi/cycles/:id` deletes a planned or active cycle only when it has no draws, payments, payouts, or ballots (president administrator only).
 - `GET /jangi/eligible-members`, `PUT /jangi/cycles/:id/participants`, and `POST /jangi/cycles/:id/lock-roster` manage the approved-member roster (president administrator only).
+- `POST /jangi/cycles/:id/join-as-creator` lets the cycle's creator add themselves before the first draw or payout, to repair older rosters (president administrator only).
 - `POST /jangi/cycles/:id/draw` assigns the caller's payout position after the cycle is active and its roster is locked.
 - `POST /jangi/cycles/:id/activate` activates a scheduled cycle after its start date and after its roster is locked (president administrator only).
 - Only the president administrator can create a six-month cycle, add approved members with a Jangi plan, lock its roster, and activate it.

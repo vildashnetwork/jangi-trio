@@ -30,6 +30,7 @@ function serializeCycle(cycle, userId, currentCycleId) {
   data.isParticipant = data.participants.some((member) => memberId(member) === String(userId));
   data.myDraw = data.drawResults.find((result) => memberId(result.member) === String(userId)) || null;
   data.isCurrent = String(data._id) === String(currentCycleId);
+  data.isCreator = String(data.createdBy?._id || data.createdBy) === String(userId);
   return data;
 }
 
@@ -303,6 +304,45 @@ export function createJangiRouter(env) {
       ip: req.ip,
     });
     res.json(cycle);
+  });
+
+  router.post('/cycles/:id/join-as-creator', requirePermission('*'), async (req, res) => {
+    const cycle = await JangiCycle.findById(req.params.id);
+    if (!cycle) throw new AppError(404, 'Cycle not found');
+    if (String(cycle.createdBy) !== String(req.user._id)) {
+      throw new AppError(403, 'Only the administrator who created this cycle can add themselves');
+    }
+    if (!['planned', 'active'].includes(cycle.status)) {
+      throw new AppError(409, 'Only a planned or active cycle can accept its creator');
+    }
+    if (cycle.participants.some((member) => String(member?._id || member) === String(req.user._id))) {
+      return res.json(cycle);
+    }
+    if (cycle.drawResults.length || await Payout.exists({ cycle: cycle._id }) || await Ballot.exists({ cycle: cycle._id })) {
+      throw new AppError(409, 'The creator must join before draws or payouts begin');
+    }
+
+    const updated = await JangiCycle.findOneAndUpdate(
+      {
+        _id: cycle._id,
+        createdBy: req.user._id,
+        status: { $in: ['planned', 'active'] },
+        participants: { $ne: req.user._id },
+        drawResults: { $size: 0 },
+      },
+      { $addToSet: { participants: req.user._id }, $inc: { __v: 1 } },
+      { new: true },
+    );
+    if (!updated) throw new AppError(409, 'The roster changed before the creator could be added');
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'cycle.creator.join',
+      entityType: 'JangiCycle',
+      entityId: cycle._id,
+      after: { participant: req.user._id },
+      ip: req.ip,
+    });
+    res.json(updated);
   });
 
   router.post('/cycles/:id/draw', async (req, res) => {
