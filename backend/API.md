@@ -21,6 +21,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - Savings: `GET /savings/dashboard`, `POST /savings/transactions`, `GET /savings/admin`, `POST /savings/transactions/:id/review`, `POST /savings/payouts`, `/savings/assistance`, `/savings/assistance/:id/review`
 - Ballots: `/ballots`, `/ballots/:id/conduct`, `/ballots/:id/publish`, `/ballots/:id/lock`
 - Payouts: `/payouts`, `/payouts/:id/confirm-receipt`, `/payouts/:id/disburse`
+- Gallery: `GET /gallery?before=<postId>`, `POST /gallery`
 - Meetings: `/meetings`, `PATCH /meetings/:id/minutes`
 - Announcements: `/announcements`
 - Notifications: `/notifications`, `/notifications/:id/read`
@@ -55,7 +56,8 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 ## Financial rules
 
 - Monetary values are integer FCFA amounts.
-- Contribution verification requires `payments:verify` and cannot be performed by the member who submitted or is receiving the payment.
+- Contribution verification requires `payments:verify`; an administrator who is also a Jangi member may verify their own contribution.
+- Gallery posts are available to all approved members. Authenticated members can post Cloudinary-hosted images or videos with an optional caption; the feed is returned newest-first in pages of 24.
 - Members submit savings deposits through `POST /savings/transactions`; submissions remain pending and do not increase the balance until an administrator with `savings:manage` confirms them through `/savings/transactions/:id/review`.
 - Administrators with `savings:manage` can monitor approved members at `GET /savings/admin` and record a savings payout through `POST /savings/payouts`. The payout must not exceed the member’s available balance and is debited atomically when recorded.
 - Assistance approvals require `assistance:review`.
