@@ -8,6 +8,4 @@ const schema = new mongoose.Schema({
   caption: { type: String, trim: true, maxlength: 500, default: '' },
 }, { timestamps: true });
 
-schema.index({ createdAt: -1, _id: -1 });
-
 export default mongoose.model('GalleryPost', schema);
