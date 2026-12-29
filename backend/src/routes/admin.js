@@ -7,6 +7,11 @@ import AppSettings from '../models/AppSettings.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
+import {
+  DEFAULT_JANGI_PAYMENT_POLICY,
+  getJangiPaymentPolicy,
+  reconcileJangiPaymentSchedule,
+} from '../services/jangiPaymentSchedule.js';
 
 const rolePermissions = {
   ordinary_member: [],
@@ -55,7 +60,38 @@ export function createAdminRouter(env) {
     res.json(plan);
   });
 
+  router.get('/settings/jangiPaymentPolicy', requirePermission('*'), async (_req, res) => {
+    res.json(await getJangiPaymentPolicy());
+  });
+
+  router.put('/settings/jangiPaymentPolicy', requirePermission('*'), async (req, res) => {
+    const parsed = z.object({
+      dueDay: z.number().int().min(1).max(31),
+      dailyLateFee: z.number().int().nonnegative().max(1000000),
+      graceDays: z.number().int().nonnegative().max(31).default(0),
+    }).strict().safeParse(req.body.value);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    const setting = await AppSettings.findOneAndUpdate(
+      { key: 'jangiPaymentPolicy' },
+      { value: parsed.data, updatedBy: req.user._id },
+      { new: true, upsert: true },
+    );
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'jangi.payment-policy.update',
+      entityType: 'AppSettings',
+      entityId: setting._id,
+      after: parsed.data,
+      ip: req.ip,
+    });
+    await reconcileJangiPaymentSchedule();
+    res.json({ ...DEFAULT_JANGI_PAYMENT_POLICY, ...setting.value });
+  });
+
   router.put('/settings/:key', requirePermission('*'), async (req, res) => {
+    if (req.params.key === 'jangiPaymentPolicy') {
+      throw new AppError(400, 'Use the validated Jangi payment policy endpoint');
+    }
     const setting = await AppSettings.findOneAndUpdate({ key: req.params.key }, { value: req.body.value, updatedBy: req.user._id }, { new: true, upsert: true });
     res.json(setting);
   });

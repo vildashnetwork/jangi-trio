@@ -7,6 +7,7 @@ import User from './models/User.js';
 import { ensureInitialAdmin } from './services/bootstrapAdmin.js';
 import { ensureJangiPlans } from './services/jangiPlans.js';
 import { startRenderKeepAlive } from './services/renderKeepAlive.js';
+import { reconcileJangiPaymentSchedule, startJangiPaymentSchedule } from './services/jangiPaymentSchedule.js';
 
 const env = loadEnv();
 dns.setServers(['1.1.1.1', '8.8.8.8']);
@@ -28,6 +29,12 @@ await Promise.all([
 ]);
 await ensureInitialAdmin();
 await ensureJangiPlans();
+try {
+  await reconcileJangiPaymentSchedule();
+} catch (error) {
+  console.error('Initial Jangi payment schedule reconciliation failed:', error);
+}
+startJangiPaymentSchedule();
 createApp(env).listen(env.PORT, env.HOST, () => {
   console.log(`API listening on http://${env.HOST}:${env.PORT}`);
   if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);

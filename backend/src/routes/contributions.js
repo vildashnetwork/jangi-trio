@@ -8,6 +8,11 @@ import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
+import {
+  calculateLateFee,
+  getJangiPaymentPolicy,
+  getMonthlyPaymentDueDate,
+} from '../services/jangiPaymentSchedule.js';
 
 export function createContributionRouter(env) {
   const router = Router();
@@ -34,6 +39,7 @@ export function createContributionRouter(env) {
       cycleId: z.string().min(1),
       month: z.coerce.date(),
       amountPaid: z.number().int().nonnegative(),
+      lateFeePaid: z.number().int().nonnegative().default(0),
       paymentReference: z.string().trim().min(1).optional(),
       evidenceUrl: z.string().url().optional(),
     }).safeParse(req.body);
@@ -43,16 +49,36 @@ export function createContributionRouter(env) {
       throw new AppError(400, 'Payments are only open for the admin-selected Jangi');
     }
     if (cycle.status !== 'active') throw new AppError(400, 'Payments require an active cycle');
+    const cycleStartMonth = cycle.startDate.getUTCFullYear() * 12 + cycle.startDate.getUTCMonth();
+    const submittedMonth = parsed.data.month.getUTCFullYear() * 12 + parsed.data.month.getUTCMonth();
+    if (submittedMonth < cycleStartMonth || submittedMonth >= cycleStartMonth + cycle.durationMonths) {
+      throw new AppError(400, 'The selected month is outside this Jangi cycle');
+    }
     const membership = await Membership.findOne({ user: req.user._id }).populate('plan');
     if (!membership?.plan) throw new AppError(400, 'A Jangi plan is required');
+    const month = new Date(Date.UTC(parsed.data.month.getUTCFullYear(), parsed.data.month.getUTCMonth(), 1));
+    const paymentDate = new Date();
+    const policy = await getJangiPaymentPolicy();
+    const dueDate = getMonthlyPaymentDueDate(month, policy.dueDay);
+    const lateFeeAmount = calculateLateFee(dueDate, paymentDate, policy.dailyLateFee, policy.graceDays);
+    if (parsed.data.lateFeePaid !== lateFeeAmount) {
+      throw new AppError(400, `The full late fee currently due must be included: ${lateFeeAmount} FCFA`);
+    }
+    const existing = await Contribution.findOne({ member: req.user._id, cycle: cycle._id, month });
+    if (existing && ['submitted', 'confirmed'].includes(existing.status)) {
+      throw new AppError(409, 'This monthly contribution has already been submitted');
+    }
     const contribution = await Contribution.findOneAndUpdate(
-      { member: req.user._id, cycle: cycle._id, month: parsed.data.month },
+      { member: req.user._id, cycle: cycle._id, month },
       {
         expectedAmount: membership.plan.monthlyAmount,
         amountPaid: parsed.data.amountPaid,
+        dueDate,
+        lateFeeAmount,
+        lateFeePaid: parsed.data.lateFeePaid,
         paymentReference: parsed.data.paymentReference,
         evidenceUrl: parsed.data.evidenceUrl,
-        paymentDate: new Date(),
+        paymentDate,
         status: 'submitted',
         recordedBy: req.user._id,
       },
