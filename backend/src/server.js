@@ -43,7 +43,7 @@ await JangiPlan.bulkWrite([
     },
   },
 ]);
-if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);
 createApp(env).listen(env.PORT, env.HOST, () => {
   console.log(`API listening on http://${env.HOST}:${env.PORT}`);
+  if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);
 });
