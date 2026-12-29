@@ -105,6 +105,56 @@ export function createJangiRouter(env) {
     res.json({ cycle, membership, paid, outstanding: Math.max(0, membership?.plan?.totalContribution - paid), contribution, payout });
   });
 
+  router.put('/me/plan', requirePermission('*'), async (req, res) => {
+    const parsed = z.object({ planCode: z.enum(['FULL', 'HALF']) }).safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+
+    await ensureJangiPlans();
+    const plan = await JangiPlan.findOne({ code: parsed.data.planCode });
+    if (!plan) throw new AppError(503, 'Jangi plan catalog is unavailable');
+
+    const cycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
+    if (cycle?.status === 'active') {
+      const submittedPayment = await Contribution.exists({
+        member: req.user._id,
+        cycle: cycle._id,
+        status: { $in: ['submitted', 'confirmed', 'rejected'] },
+      });
+      if (submittedPayment) {
+        throw new AppError(409, 'Your Jangi plan cannot be changed after you submit a payment in the active cycle');
+      }
+      await Contribution.updateMany(
+        { member: req.user._id, cycle: cycle._id, status: { $in: ['pending', 'overdue'] } },
+        { $set: { expectedAmount: plan.monthlyAmount } },
+      );
+    }
+
+    const before = await Membership.findOne({ user: req.user._id });
+    const membership = await Membership.findOneAndUpdate(
+      { user: req.user._id },
+      {
+        $set: { plan: plan._id },
+        $setOnInsert: {
+          user: req.user._id,
+          status: 'approved',
+          approvedBy: req.user._id,
+          approvedAt: new Date(),
+        },
+      },
+      { new: true, upsert: true, runValidators: true },
+    ).populate('plan');
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'membership.plan.update',
+      entityType: 'Membership',
+      entityId: membership._id,
+      before: before?.toObject(),
+      after: membership.toObject(),
+      ip: req.ip,
+    });
+    res.json({ membership });
+  });
+
   router.post('/cycles', requirePermission('*'), async (req, res) => {
     const parsed = z.object({
       name: z.string().min(2),

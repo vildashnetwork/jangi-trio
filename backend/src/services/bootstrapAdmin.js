@@ -84,7 +84,7 @@ export async function ensureAdminJangiMemberships({ users = User, memberships = 
     }
 
     let changed = false;
-    if (String(membership.plan || '') !== String(fullPlan._id)) {
+    if (!membership.plan) {
       membership.plan = fullPlan._id;
       changed = true;
     }
