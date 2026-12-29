@@ -5,6 +5,7 @@ import Payout from '../src/models/Payout.js';
 import {
   isPayoutDateReached,
   matchesFinalizedJangiDraw,
+  buildAutomaticJangiPayoutSchedule,
   nextJangiPayoutPosition,
 } from '../src/routes/payouts.js';
 
@@ -53,6 +54,33 @@ test('Jangi payouts advance in position order only after the prior payout is dis
     { member: memberIds[1], status: 'disbursed' },
   ]), 3);
   assert.equal(nextJangiPayoutPosition(cycle, memberIds.map((member) => ({ member, status: 'disbursed' }))), null);
+});
+
+test('automatic Jangi payouts use plan totals and space each plan group by draw position', () => {
+  const memberIds = Array.from({ length: 4 }, () => new mongoose.Types.ObjectId());
+  const cycle = {
+    startDate: new Date('2026-01-31T00:00:00.000Z'),
+    durationMonths: 6,
+    drawResults: memberIds.map((member, index) => ({ member, position: index + 1 })),
+  };
+  const planByMember = new Map([
+    [String(memberIds[0]), { code: 'FULL', monthlyAmount: 14000 }],
+    [String(memberIds[1]), { code: 'HALF', monthlyAmount: 7000 }],
+    [String(memberIds[2]), { code: 'FULL', monthlyAmount: 14000 }],
+    [String(memberIds[3]), { code: 'HALF', monthlyAmount: 7000 }],
+  ]);
+
+  assert.deepEqual(buildAutomaticJangiPayoutSchedule(cycle, planByMember).map((item) => ({
+    member: item.member,
+    position: item.position,
+    amount: item.amount,
+    scheduledDate: item.scheduledDate.toISOString(),
+  })), [
+    { member: String(memberIds[0]), position: 1, amount: 84000, scheduledDate: '2026-04-30T00:00:00.000Z' },
+    { member: String(memberIds[1]), position: 2, amount: 42000, scheduledDate: '2026-04-30T00:00:00.000Z' },
+    { member: String(memberIds[2]), position: 3, amount: 84000, scheduledDate: '2026-07-31T00:00:00.000Z' },
+    { member: String(memberIds[3]), position: 4, amount: 42000, scheduledDate: '2026-07-31T00:00:00.000Z' },
+  ]);
 });
 
 test('Jangi draw payouts can be stored without a ballot while legacy ballot payouts remain valid', () => {

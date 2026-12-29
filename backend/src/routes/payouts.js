@@ -3,6 +3,7 @@ import { z } from 'zod';
 import Payout from '../models/Payout.js';
 import Ballot from '../models/Ballot.js';
 import JangiCycle from '../models/JangiCycle.js';
+import Membership from '../models/Membership.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
@@ -31,6 +32,75 @@ export function nextJangiPayoutPosition(cycle, payouts = []) {
     if (payout?.status !== 'disbursed') return position;
   }
   return null;
+}
+
+function addCalendarMonths(date, months) {
+  const result = new Date(date);
+  const day = result.getUTCDate();
+  result.setUTCDate(1);
+  result.setUTCMonth(result.getUTCMonth() + months);
+  const daysInMonth = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
+  result.setUTCDate(Math.min(day, daysInMonth));
+  return result;
+}
+
+function addFractionalMonths(date, months) {
+  const wholeMonths = Math.floor(months);
+  const fraction = months - wholeMonths;
+  const wholeDate = addCalendarMonths(date, wholeMonths);
+  if (!fraction) return wholeDate;
+  const nextDate = addCalendarMonths(date, wholeMonths + 1);
+  return new Date(wholeDate.getTime() + Math.round((nextDate.getTime() - wholeDate.getTime()) * fraction));
+}
+
+export function buildAutomaticJangiPayoutSchedule(cycle, planByMember) {
+  const startDate = new Date(cycle.startDate);
+  const durationMonths = cycle.durationMonths;
+  if (!Number.isFinite(startDate.getTime()) || !Number.isInteger(durationMonths) || durationMonths < 1) {
+    throw new AppError(400, 'Cycle dates and duration are required to generate a payout schedule');
+  }
+
+  const draws = [...cycle.drawResults].sort((a, b) => a.position - b.position);
+  const groups = new Map();
+  for (const draw of draws) {
+    const memberId = String(draw.member?._id || draw.member);
+    const plan = planByMember.get(memberId);
+    if (!plan) throw new AppError(400, 'Every cycle member must have a Jangi plan before payouts can be scheduled');
+    if (!['FULL', 'HALF'].includes(plan.code)) {
+      throw new AppError(400, `Unsupported Jangi plan for payout member at position ${draw.position}`);
+    }
+    if (!Number.isSafeInteger(plan.monthlyAmount) || plan.monthlyAmount <= 0) {
+      throw new AppError(400, `Invalid monthly amount for payout member at position ${draw.position}`);
+    }
+    const group = groups.get(plan.code) || [];
+    group.push({ draw, memberId, plan });
+    groups.set(plan.code, group);
+  }
+
+  return [...groups.values()].flatMap((group) => group.map(({ draw, memberId, plan }, index) => {
+    const amount = plan.monthlyAmount * durationMonths;
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      throw new AppError(400, `Invalid payout amount for member at position ${draw.position}`);
+    }
+    return {
+      member: memberId,
+      position: draw.position,
+      amount,
+      scheduledDate: addFractionalMonths(startDate, (durationMonths * (index + 1)) / group.length),
+    };
+  })).sort((a, b) => a.position - b.position);
+}
+
+function matchesAutomaticSchedule(payouts, schedule) {
+  const expectedByMember = new Map(schedule.map((item) => [item.member, item]));
+  return payouts.length <= schedule.length && payouts.every((payout) => {
+    const expected = expectedByMember.get(String(payout.member?._id || payout.member));
+    return expected
+      && !payout.ballot
+      && payout.position === expected.position
+      && payout.amount === expected.amount
+      && new Date(payout.scheduledDate).getTime() === expected.scheduledDate.getTime();
+  });
 }
 
 export function createPayoutRouter(env) {
@@ -113,6 +183,71 @@ export function createPayoutRouter(env) {
     }
     await AuditLog.create({ actor: req.user._id, action: 'payout.schedule', entityType: 'Payout', entityId: payout._id, after: payout.toObject(), ip: req.ip });
     res.status(201).json(payout);
+  });
+
+  router.post('/auto-schedule', requirePermission('payouts:manage'), async (req, res) => {
+    const parsed = z.object({ cycleId: z.string().regex(/^[\da-f]{24}$/i, 'Invalid cycle ID') }).safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    const cycle = await JangiCycle.findById(parsed.data.cycleId);
+    if (!cycle) throw new AppError(404, 'Cycle not found');
+    if (!['active', 'completed'].includes(cycle.status)) {
+      throw new AppError(409, 'Payouts can only be scheduled for an active or completed cycle');
+    }
+    const participantIds = new Set(cycle.participants.map((member) => String(member)));
+    const drawnMemberIds = new Set(cycle.drawResults.map((draw) => String(draw.member?._id || draw.member)));
+    const drawnPositions = new Set(cycle.drawResults.map((draw) => draw.position));
+    if (cycle.drawResults.length !== cycle.participants.length
+      || participantIds.size !== cycle.participants.length
+      || drawnMemberIds.size !== cycle.participants.length
+      || [...drawnMemberIds].some((memberId) => !participantIds.has(memberId))
+      || [...drawnPositions].some((position) => position < 1 || position > cycle.participants.length)
+      || cycle.drawResults.some((draw) => !matchesFinalizedJangiDraw(cycle, draw.member, draw.position))
+      || drawnPositions.size !== cycle.participants.length) {
+      throw new AppError(409, 'Every cycle member must have a finalized draw position before payouts can be scheduled');
+    }
+
+    const memberships = await Membership.find({ user: { $in: cycle.participants } }).populate('plan');
+    const planByMember = new Map(memberships
+      .filter((membership) => membership.plan)
+      .map((membership) => [String(membership.user), membership.plan]));
+    const schedule = buildAutomaticJangiPayoutSchedule(cycle, planByMember);
+    const existing = await Payout.find({ cycle: cycle._id });
+    if (!matchesAutomaticSchedule(existing, schedule)) {
+      throw new AppError(409, 'An existing payout differs from the automatic plan schedule; resolve it before generating this schedule');
+    }
+
+    const existingMembers = new Set(existing.map((payout) => String(payout.member)));
+    const newPayouts = schedule.filter((item) => !existingMembers.has(item.member));
+    let created = [];
+    try {
+      if (newPayouts.length) {
+        created = await Payout.insertMany(newPayouts.map((item) => ({
+          ...item,
+          cycle: cycle._id,
+        })));
+      }
+    } catch (error) {
+      if (error?.code !== 11000) throw error;
+      const current = await Payout.find({ cycle: cycle._id });
+      if (!matchesAutomaticSchedule(current, schedule) || current.length !== schedule.length) {
+        throw new AppError(409, 'The payout schedule changed while it was being generated; refresh and try again');
+      }
+    }
+
+    if (created.length) {
+      await AuditLog.insertMany(created.map((payout) => ({
+        actor: req.user._id,
+        action: 'payout.schedule',
+        entityType: 'Payout',
+        entityId: payout._id,
+        after: payout.toObject(),
+        ip: req.ip,
+      })));
+    }
+    res.status(201).json(await Payout.find({ cycle: cycle._id })
+      .sort({ position: 1 })
+      .populate('member', 'name email')
+      .populate('cycle', 'name status'));
   });
 
   router.post('/:id/disburse', requirePermission('payouts:manage'), async (req, res) => {
