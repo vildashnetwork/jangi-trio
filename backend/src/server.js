@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 import { loadEnv } from './config/env.js';
 import { createApp } from './app.js';
 import User from './models/User.js';
-import { ensureInitialAdmin } from './services/bootstrapAdmin.js';
+import { ensureAdminJangiMemberships, ensureInitialAdmin } from './services/bootstrapAdmin.js';
 import { ensureJangiPlans } from './services/jangiPlans.js';
 import { startRenderKeepAlive } from './services/renderKeepAlive.js';
 import { reconcileJangiPaymentSchedule, startJangiPaymentSchedule } from './services/jangiPaymentSchedule.js';
@@ -29,6 +29,7 @@ await Promise.all([
 ]);
 await ensureInitialAdmin();
 await ensureJangiPlans();
+await ensureAdminJangiMemberships();
 try {
   await reconcileJangiPaymentSchedule();
 } catch (error) {

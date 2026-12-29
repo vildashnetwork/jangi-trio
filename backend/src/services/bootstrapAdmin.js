@@ -1,5 +1,7 @@
 import BootstrapAdmin from '../models/BootstrapAdmin.js';
 import User from '../models/User.js';
+import Membership from '../models/Membership.js';
+import JangiPlan from '../models/JangiPlan.js';
 
 const initialAdminId = 'initial-admin';
 
@@ -58,4 +60,40 @@ export async function ensureInitialAdmin({ users = User, bootstrapAdmins = Boots
 
   const firstUser = await users.findOne({}).sort({ createdAt: 1, _id: 1 });
   if (firstUser) await claimInitialAdmin(firstUser, bootstrapAdmins);
+}
+
+export async function ensureAdminJangiMemberships({ users = User, memberships = Membership, plans = JangiPlan } = {}) {
+  const fullPlan = await plans.findOne({ code: 'FULL' });
+  if (!fullPlan) throw new Error('The Full Name Jangi plan must exist before provisioning admin memberships');
+
+  const admins = await users.find({
+    status: 'approved',
+    $or: [{ roles: 'president_admin' }, { permissions: '*' }],
+  });
+  for (const admin of admins) {
+    let membership = await memberships.findOne({ user: admin._id });
+    if (!membership) {
+      await memberships.create({
+        user: admin._id,
+        plan: fullPlan._id,
+        status: 'approved',
+        approvedBy: admin._id,
+        approvedAt: new Date(),
+      });
+      continue;
+    }
+
+    let changed = false;
+    if (!membership.plan) {
+      membership.plan = fullPlan._id;
+      changed = true;
+    }
+    if (membership.status === 'pending') {
+      membership.status = 'approved';
+      membership.approvedBy = admin._id;
+      membership.approvedAt = new Date();
+      changed = true;
+    }
+    if (changed) await membership.save();
+  }
 }

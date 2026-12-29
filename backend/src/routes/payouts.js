@@ -6,6 +6,7 @@ import JangiCycle from '../models/JangiCycle.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
+import { getMemberDataFilter } from '../services/memberDataScope.js';
 
 export function matchesFinalizedJangiDraw(cycle, memberId, position) {
   const draw = cycle?.drawResults?.find((item) => String(item.member?._id || item.member) === String(memberId));
@@ -52,9 +53,7 @@ export function createPayoutRouter(env) {
   router.use(auth);
 
   router.get('/', async (req, res) => {
-    const filter = req.user.permissions.includes('payouts:manage') || req.user.permissions.includes('*')
-      ? {}
-      : { member: req.user._id };
+    const filter = getMemberDataFilter(req.user, req.query.scope, 'payouts:manage');
     if (req.query.cycleId !== undefined) {
       const parsed = z.string().regex(/^[\da-f]{24}$/i, 'Invalid cycle ID').safeParse(req.query.cycleId);
       if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);

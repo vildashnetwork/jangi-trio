@@ -8,6 +8,7 @@ import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
+import { getMemberDataFilter } from '../services/memberDataScope.js';
 import {
   calculateLateFee,
   getJangiPaymentPolicy,
@@ -20,8 +21,7 @@ export function createContributionRouter(env) {
   router.use(auth);
 
   router.get('/', async (req, res) => {
-    const filter = {};
-    if (!req.user.permissions.includes('payments:verify') && !req.user.permissions.includes('*')) filter.member = req.user._id;
+    const filter = getMemberDataFilter(req.user, req.query.scope, 'payments:verify');
     if (req.query.cycleId !== undefined) {
       const parsed = z.string().regex(/^[\da-f]{24}$/i, 'Invalid cycle ID').safeParse(req.query.cycleId);
       if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);

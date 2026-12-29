@@ -7,6 +7,7 @@ import AssistanceRequest from '../models/AssistanceRequest.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
+import { getMemberDataFilter } from '../services/memberDataScope.js';
 
 export function createSavingsRouter(env) {
   const router = Router();
@@ -77,9 +78,7 @@ export function createSavingsRouter(env) {
   });
 
   router.get('/assistance', async (req, res) => {
-    const filter = req.user.permissions.includes('assistance:review') || req.user.permissions.includes('*')
-      ? {}
-      : { member: req.user._id };
+    const filter = getMemberDataFilter(req.user, req.query.scope, 'assistance:review');
     res.json(await AssistanceRequest.find(filter).sort({ createdAt: -1 }).populate('member'));
   });
 
