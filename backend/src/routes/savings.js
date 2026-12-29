@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Router } from 'express';
 import { z } from 'zod';
+import User from '../models/User.js';
 import SavingsAccount from '../models/SavingsAccount.js';
 import SavingsTransaction from '../models/SavingsTransaction.js';
 import AssistanceRequest from '../models/AssistanceRequest.js';
@@ -9,14 +10,25 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getMemberDataFilter } from '../services/memberDataScope.js';
 
+export function isSavingsDepositReviewable(transaction) {
+  return transaction?.type === 'deposit' && transaction.status === 'pending';
+}
+
+export function canIssueSavingsPayout(balance, amount) {
+  return Number.isSafeInteger(amount) && amount > 0 && Number(balance) >= amount;
+}
+
 export function createSavingsRouter(env) {
   const router = Router();
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   router.use(auth);
 
   router.get('/dashboard', async (req, res) => {
-    let account = await SavingsAccount.findOne({ member: req.user._id, type: 'individual' });
-    if (!account) account = await SavingsAccount.create({ member: req.user._id, type: 'individual', balance: 0 });
+    const account = await SavingsAccount.findOneAndUpdate(
+      { member: req.user._id, type: 'individual' },
+      { $setOnInsert: { member: req.user._id, type: 'individual', balance: 0 } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
     const transactions = await SavingsTransaction.find({ account: account._id }).sort({ createdAt: -1 }).limit(50);
     const deposits = await SavingsTransaction.aggregate([
       { $match: { account: account._id, type: 'deposit', status: 'confirmed' } },
@@ -25,39 +37,185 @@ export function createSavingsRouter(env) {
     res.json({ balance: account.balance, totalDeposits: deposits[0]?.total || 0, transactions });
   });
 
-  router.post('/transactions', requirePermission('savings:manage'), async (req, res) => {
+  router.post('/transactions', async (req, res) => {
     const parsed = z.object({
-      memberId: z.string().min(1),
-      type: z.enum(['deposit', 'withdrawal']),
-      amount: z.number().int().positive(),
-      reference: z.string().optional(),
+      amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      reference: z.string().trim().max(120).optional(),
       evidenceUrl: z.string().url().optional(),
-      note: z.string().optional(),
+      note: z.string().trim().max(500).optional(),
     }).safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+
+    const account = await SavingsAccount.findOneAndUpdate(
+      { member: req.user._id, type: 'individual' },
+      { $setOnInsert: { member: req.user._id, type: 'individual', balance: 0 } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
+    const session = await mongoose.startSession();
+    let transaction;
+    try {
+      await session.withTransaction(async () => {
+        transaction = await SavingsTransaction.create([{
+          account: account._id,
+          member: req.user._id,
+          type: 'deposit',
+          amount: parsed.data.amount,
+          reference: parsed.data.reference,
+          evidenceUrl: parsed.data.evidenceUrl,
+          status: 'pending',
+          recordedBy: req.user._id,
+          note: parsed.data.note,
+        }], { session }).then((rows) => rows[0]);
+        await AuditLog.create([{
+          actor: req.user._id,
+          action: 'savings.deposit.submit',
+          entityType: 'SavingsTransaction',
+          entityId: transaction._id,
+          after: transaction.toObject(),
+          ip: req.ip,
+        }], { session });
+      });
+    } finally {
+      await session.endSession();
+    }
+    res.status(201).json(transaction);
+  });
+
+  router.get('/admin', requirePermission('savings:manage'), async (_req, res) => {
+    const [members, accounts, totals, pendingDeposits, recentTransactions] = await Promise.all([
+      User.find({ status: 'approved' }).select('name email phone').sort({ name: 1 }).lean(),
+      SavingsAccount.find({ type: 'individual' }).lean(),
+      SavingsTransaction.aggregate([
+        { $match: { status: 'confirmed', type: { $in: ['deposit', 'withdrawal'] } } },
+        { $group: {
+          _id: { member: '$member', type: '$type' },
+          total: { $sum: '$amount' },
+        } },
+      ]),
+      SavingsTransaction.find({ type: 'deposit', status: 'pending' })
+        .sort({ createdAt: 1 })
+        .populate('member', 'name email phone')
+        .populate('recordedBy', 'name email')
+        .lean(),
+      SavingsTransaction.find({ type: { $in: ['deposit', 'withdrawal'] } })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .populate('member', 'name email')
+        .populate('recordedBy', 'name email')
+        .lean(),
+    ]);
+
+    const totalsByMember = new Map();
+    for (const row of totals) {
+      const id = String(row._id.member);
+      const current = totalsByMember.get(id) || { totalDeposits: 0, totalWithdrawals: 0 };
+      if (row._id.type === 'deposit') current.totalDeposits = row.total;
+      if (row._id.type === 'withdrawal') current.totalWithdrawals = row.total;
+      totalsByMember.set(id, current);
+    }
+
+    const accountByMember = new Map(accounts.map((account) => [String(account.member), account]));
+    res.json({
+      accounts: members.map((member) => ({
+        member,
+        balance: accountByMember.get(String(member._id))?.balance || 0,
+        ...(totalsByMember.get(String(member._id)) || { totalDeposits: 0, totalWithdrawals: 0 }),
+      })),
+      pendingDeposits,
+      recentTransactions,
+    });
+  });
+
+  router.post('/transactions/:id/review', requirePermission('savings:manage'), async (req, res) => {
+    const parsed = z.object({
+      decision: z.enum(['confirmed', 'rejected']),
+      note: z.string().trim().max(500).optional(),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    if (!/^[\da-f]{24}$/i.test(req.params.id)) throw new AppError(400, 'Invalid savings transaction ID');
+
+    const session = await mongoose.startSession();
+    let reviewed;
+    try {
+      await session.withTransaction(async () => {
+        const transaction = await SavingsTransaction.findById(req.params.id).session(session);
+        if (!transaction) throw new AppError(404, 'Savings transaction not found');
+        if (!isSavingsDepositReviewable(transaction)) throw new AppError(409, 'Savings deposit has already been reviewed');
+        transaction.status = parsed.data.decision;
+        transaction.reviewedBy = req.user._id;
+        transaction.reviewedAt = new Date();
+        transaction.authorizedBy = req.user._id;
+        transaction.reviewNote = parsed.data.note;
+        await transaction.save({ session });
+        if (parsed.data.decision === 'confirmed') {
+          await SavingsAccount.updateOne(
+            { _id: transaction.account, member: transaction.member, type: 'individual' },
+            { $inc: { balance: transaction.amount } },
+            { session },
+          );
+        }
+        await AuditLog.create([{
+          actor: req.user._id,
+          action: `savings.deposit.${parsed.data.decision}`,
+          entityType: 'SavingsTransaction',
+          entityId: transaction._id,
+          after: transaction.toObject(),
+          ip: req.ip,
+        }], { session });
+        reviewed = transaction;
+      });
+    } finally {
+      await session.endSession();
+    }
+    res.json(reviewed);
+  });
+
+  router.post('/payouts', requirePermission('savings:manage'), async (req, res) => {
+    const parsed = z.object({
+      memberId: z.string().regex(/^[\da-f]{24}$/i),
+      amount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      reference: z.string().trim().max(120).optional(),
+      note: z.string().trim().max(500).optional(),
+    }).strict().safeParse(req.body);
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
 
     const session = await mongoose.startSession();
     let transaction;
     try {
       await session.withTransaction(async () => {
-        let account = await SavingsAccount.findOne({ member: parsed.data.memberId, type: 'individual' }).session(session);
-        if (!account) account = await SavingsAccount.create([{ member: parsed.data.memberId, type: 'individual', balance: 0 }], { session }).then((rows) => rows[0]);
-        if (parsed.data.type === 'withdrawal' && account.balance < parsed.data.amount) throw new AppError(400, 'Insufficient savings balance');
-        account.balance += parsed.data.type === 'deposit' ? parsed.data.amount : -parsed.data.amount;
-        await account.save({ session });
+        const account = await SavingsAccount.findOne({
+          member: parsed.data.memberId,
+          type: 'individual',
+        }).session(session);
+        if (!account || !canIssueSavingsPayout(account.balance, parsed.data.amount)) {
+          throw new AppError(400, 'Payout amount exceeds the member’s available savings balance');
+        }
+        const updatedAccount = await SavingsAccount.findOneAndUpdate(
+          { _id: account._id, balance: { $gte: parsed.data.amount } },
+          { $inc: { balance: -parsed.data.amount } },
+          { new: true, session },
+        );
+        if (!updatedAccount) throw new AppError(409, 'Savings balance changed; refresh and try again');
+
         transaction = await SavingsTransaction.create([{
           account: account._id,
-          member: parsed.data.memberId,
-          type: parsed.data.type,
+          member: account.member,
+          type: 'withdrawal',
           amount: parsed.data.amount,
           reference: parsed.data.reference,
-          evidenceUrl: parsed.data.evidenceUrl,
           status: 'confirmed',
           recordedBy: req.user._id,
-          authorizedBy: parsed.data.type === 'withdrawal' ? req.user._id : undefined,
+          authorizedBy: req.user._id,
           note: parsed.data.note,
         }], { session }).then((rows) => rows[0]);
-        await AuditLog.create([{ actor: req.user._id, action: `savings.${parsed.data.type}`, entityType: 'SavingsTransaction', entityId: transaction._id, after: transaction.toObject(), ip: req.ip }], { session });
+        await AuditLog.create([{
+          actor: req.user._id,
+          action: 'savings.payout',
+          entityType: 'SavingsTransaction',
+          entityId: transaction._id,
+          after: transaction.toObject(),
+          ip: req.ip,
+        }], { session });
       });
     } finally {
       await session.endSession();

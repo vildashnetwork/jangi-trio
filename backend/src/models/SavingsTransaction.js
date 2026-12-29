@@ -10,6 +10,9 @@ const schema = new mongoose.Schema({
   status: { type: String, enum: ['pending', 'confirmed', 'rejected'], default: 'confirmed' },
   recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   authorizedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  reviewedAt: Date,
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  reviewNote: String,
   note: String,
 }, { timestamps: true });
 

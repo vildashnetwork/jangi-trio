@@ -18,7 +18,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 
 - Jangi: `/jangi/plans`, `/jangi/cycles/current`, `/jangi/dashboard`, `/jangi/cycles`
 - Contributions: `GET|POST /contributions`, `GET /contributions?cycleId=<id>` for cycle payment history, `POST /contributions/:id/verify`
-- Savings: `/savings/dashboard`, `/savings/transactions`, `/savings/assistance`, `/savings/assistance/:id/review`
+- Savings: `GET /savings/dashboard`, `POST /savings/transactions`, `GET /savings/admin`, `POST /savings/transactions/:id/review`, `POST /savings/payouts`, `/savings/assistance`, `/savings/assistance/:id/review`
 - Ballots: `/ballots`, `/ballots/:id/conduct`, `/ballots/:id/publish`, `/ballots/:id/lock`
 - Payouts: `/payouts`, `/payouts/:id/confirm-receipt`, `/payouts/:id/disburse`
 - Meetings: `/meetings`, `PATCH /meetings/:id/minutes`
@@ -56,7 +56,8 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 
 - Monetary values are integer FCFA amounts.
 - Contribution verification requires `payments:verify` and cannot be performed by the member who submitted or is receiving the payment.
-- Savings mutations and withdrawals require `savings:manage`.
+- Members submit savings deposits through `POST /savings/transactions`; submissions remain pending and do not increase the balance until an administrator with `savings:manage` confirms them through `/savings/transactions/:id/review`.
+- Administrators with `savings:manage` can monitor approved members at `GET /savings/admin` and record a savings payout through `POST /savings/payouts`. The payout must not exceed the member’s available balance and is debited atomically when recorded.
 - Assistance approvals require `assistance:review`.
 - Jangi payout scheduling and disbursement follow finalized draw positions sequentially. Recipient acknowledgement and admin confirmation are both required before advancing; the legacy locked-ballot flow remains supported.
 - Locking and disbursement operations create audit records.
