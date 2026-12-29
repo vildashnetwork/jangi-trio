@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import Payout from '../src/models/Payout.js';
-import { isPayoutDateReached, matchesFinalizedJangiDraw } from '../src/routes/payouts.js';
+import {
+  isPayoutDateReached,
+  matchesFinalizedJangiDraw,
+  nextJangiPayoutPosition,
+} from '../src/routes/payouts.js';
 
 test('Jangi payout scheduling follows only the member’s finalized draw position', () => {
   const memberId = new mongoose.Types.ObjectId().toString();
@@ -27,6 +31,28 @@ test('payout confirmation is unavailable until its scheduled date', () => {
   assert.equal(isPayoutDateReached({ scheduledDate: new Date('2026-12-30T00:00:00.000Z') }, now), false);
   assert.equal(isPayoutDateReached({ scheduledDate: new Date('2026-12-29T09:00:00.000Z') }, now), true);
   assert.equal(isPayoutDateReached({}, now), true);
+});
+
+test('Jangi payouts advance in position order only after the prior payout is disbursed', () => {
+  const memberIds = Array.from({ length: 3 }, () => new mongoose.Types.ObjectId());
+  const cycle = {
+    participants: memberIds,
+    drawResults: [
+      { member: memberIds[1], position: 2 },
+      { member: memberIds[2], position: 3 },
+    ],
+  };
+
+  assert.equal(nextJangiPayoutPosition(cycle), 1);
+  cycle.drawResults.push({ member: memberIds[0], position: 1 });
+  assert.equal(nextJangiPayoutPosition(cycle), 1);
+  assert.equal(nextJangiPayoutPosition(cycle, [{ member: memberIds[0], status: 'scheduled' }]), 1);
+  assert.equal(nextJangiPayoutPosition(cycle, [{ member: memberIds[0], status: 'disbursed' }]), 2);
+  assert.equal(nextJangiPayoutPosition(cycle, [
+    { member: memberIds[0], status: 'disbursed' },
+    { member: memberIds[1], status: 'disbursed' },
+  ]), 3);
+  assert.equal(nextJangiPayoutPosition(cycle, memberIds.map((member) => ({ member, status: 'disbursed' }))), null);
 });
 
 test('Jangi draw payouts can be stored without a ballot while legacy ballot payouts remain valid', () => {

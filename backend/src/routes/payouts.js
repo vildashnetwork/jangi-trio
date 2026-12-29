@@ -17,6 +17,22 @@ export function isPayoutDateReached(payout, now = new Date()) {
   return !payout.scheduledDate || new Date(payout.scheduledDate) <= now;
 }
 
+export function nextJangiPayoutPosition(cycle, payouts = []) {
+  const payoutByMember = new Map(payouts.map((payout) => [
+    String(payout.member?._id || payout.member),
+    payout,
+  ]));
+  const drawByPosition = new Map((cycle?.drawResults || []).map((draw) => [draw.position, draw]));
+
+  for (let position = 1; position <= (cycle?.participants?.length || 0); position += 1) {
+    const draw = drawByPosition.get(position);
+    if (!draw) return position;
+    const payout = payoutByMember.get(String(draw.member?._id || draw.member));
+    if (payout?.status !== 'disbursed') return position;
+  }
+  return null;
+}
+
 export function createPayoutRouter(env) {
   const router = Router();
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
@@ -74,6 +90,11 @@ export function createPayoutRouter(env) {
       if (!matchesFinalizedJangiDraw(cycle, parsed.data.memberId, parsed.data.position)) {
         throw new AppError(409, 'Payout position must match the member’s finalized Jangi draw');
       }
+      const existingPayouts = await Payout.find({ cycle: cycle._id }).select('member status').lean();
+      const nextPosition = nextJangiPayoutPosition(cycle, existingPayouts);
+      if (parsed.data.position !== nextPosition) {
+        throw new AppError(409, `Complete payout position ${nextPosition || '1'} before scheduling another member`);
+      }
     }
 
     let payout;
@@ -103,6 +124,15 @@ export function createPayoutRouter(env) {
     const disbursedAt = new Date();
     if (!isPayoutDateReached(before, disbursedAt)) {
       throw new AppError(409, 'This payout cannot be confirmed before its scheduled date');
+    }
+    if (!before.ballot) {
+      const cycle = await JangiCycle.findById(before.cycle);
+      if (!cycle) throw new AppError(404, 'Cycle not found');
+      const cyclePayouts = await Payout.find({ cycle: cycle._id }).select('member status').lean();
+      const nextPosition = nextJangiPayoutPosition(cycle, cyclePayouts);
+      if (before.position !== nextPosition) {
+        throw new AppError(409, `Complete payout position ${nextPosition || '1'} before confirming another member`);
+      }
     }
     const payout = await Payout.findOneAndUpdate(
       {
