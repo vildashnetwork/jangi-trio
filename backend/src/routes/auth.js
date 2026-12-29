@@ -100,12 +100,17 @@ export function createAuthRouter(env, {
     email: user.email,
     picture: user.picture,
     status: user.status,
+    roles: user.roles || [],
+    permissions: user.permissions || [],
     hasPassword: Boolean(user.passwordHash),
   });
   const issueTokens = (user) => ({
     accessToken: jwt.sign({ sub: String(user._id), type: 'access' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' }),
     refreshToken: jwt.sign({ sub: String(user._id), type: 'refresh' }, refreshSecret, { expiresIn: '30d', algorithm: 'HS256' }),
   });
+  const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => users.findById(id).select('+passwordHash'));
+
+  router.get('/me', auth, (req, res) => res.json(publicUser(req.user)));
 
   const findOrCreateGoogleUser = async (payload) => {
     if (!payload?.sub || !payload.email || payload.email_verified !== true) throw new AppError(401, 'Google identity must include a verified email');

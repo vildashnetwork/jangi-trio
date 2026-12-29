@@ -10,6 +10,7 @@ Base URL: `/api`
 - `POST /auth/google` — legacy identity-token sign-in.
 - `POST /auth/register` — complete registration with a short-lived registration token.
 - `POST /auth/refresh` — rotate an access token using a refresh token.
+- `GET /auth/me` — return the signed-in member's current public profile and roles.
 
 Protected routes require `Authorization: Bearer <accessToken>`.
 
@@ -25,6 +26,19 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - Notifications: `/notifications`, `/notifications/:id/read`
 - Admin: `/admin/members`, `/admin/members/:id/approve`, `/admin/plans/:code`, `/admin/settings/:key`, `/admin/audit`
 - Reports: `/reports/overview`
+
+## Jangi cycles and payout draws
+
+- `GET /jangi/cycles` lists cycles and draw results to approved members.
+- `POST /jangi/cycles` creates a future six-month cycle (president administrator only).
+- `GET /jangi/eligible-members`, `PUT /jangi/cycles/:id/participants`, and `POST /jangi/cycles/:id/lock-roster` manage the approved-member roster (president administrator only).
+- `POST /jangi/cycles/:id/draw` assigns the caller's payout position.
+- `POST /jangi/cycles/:id/activate` activates a scheduled cycle after its start date and after every roster member has drawn (president administrator only).
+- Only the president administrator can create a six-month cycle, add approved members with a Jangi plan, lock its roster, and activate it.
+- Activating a cycle schedules the next six-month cycle to begin on the current cycle's end date unless another planned or active cycle already covers that period.
+- Approved members can view cycles. Only a member on a locked roster can draw a payout position.
+- Each member's draw is assigned with server-side cryptographic randomness, stored once, and audited. Retrying a draw returns the member's original position; positions cannot be redrawn or duplicated.
+- Draw positions are the payout order. Submitted contributions still require the existing admin verification flow before they count as confirmed.
 
 ## Financial rules
 

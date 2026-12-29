@@ -213,8 +213,17 @@ test('first email signup becomes admin and later email signups remain pending', 
     assert.deepEqual(firstUser.permissions, ['*']);
     assert.equal(registrationBody.needsRegistration, false);
     assert.equal(registrationBody.user.hasPassword, true);
+    assert.deepEqual(registrationBody.user.roles, ['president_admin']);
+    assert.deepEqual(registrationBody.user.permissions, ['*']);
     assert.equal('passwordHash' in registrationBody.user, false);
     assert.equal(jwt.verify(registrationBody.accessToken, secret).type, 'access');
+    const currentUser = await fetch(`${baseUrl.replace('/email', '')}/me`, {
+      headers: { Authorization: `Bearer ${registrationBody.accessToken}` },
+    });
+    const currentUserBody = await currentUser.json();
+    assert.equal(currentUser.status, 200);
+    assert.deepEqual(currentUserBody.roles, ['president_admin']);
+    assert.deepEqual(currentUserBody.permissions, ['*']);
 
     const secondRegistration = await fetch(`${baseUrl}/register`, {
       method: 'POST',
