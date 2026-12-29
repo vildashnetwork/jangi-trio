@@ -90,12 +90,10 @@ export function createContributionRouter(env) {
   });
 
   router.post('/:id/verify', requirePermission('payments:verify'), async (req, res) => {
-    if (String(req.user._id) === String(req.body.memberId)) throw new AppError(403, 'Financial approvals require separation of duties');
     const parsed = z.object({ decision: z.enum(['confirmed', 'rejected']), note: z.string().optional(), reason: z.string().optional() }).safeParse(req.body);
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
     const before = await Contribution.findById(req.params.id);
     if (!before) throw new AppError(404, 'Contribution not found');
-    if (String(before.member) === String(req.user._id)) throw new AppError(403, 'A member cannot verify their own payment');
     if (before.status !== 'submitted') throw new AppError(409, 'Contribution has already been reviewed');
     before.status = parsed.data.decision;
     before.verifiedBy = req.user._id;
