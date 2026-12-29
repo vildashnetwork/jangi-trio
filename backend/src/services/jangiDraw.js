@@ -7,7 +7,7 @@ export async function assignJangiDrawPosition({ cycles, cycleId, memberId, rando
   for (let attempt = 0; attempt < 12; attempt += 1) {
     const cycle = await cycles.findById(cycleId);
     if (!cycle) throw new AppError(404, 'Cycle not found');
-    if (!['planned', 'active'].includes(cycle.status)) throw new AppError(409, 'The payout draw is closed');
+    if (cycle.status !== 'active') throw new AppError(409, 'The payout draw opens after the cycle is activated');
     if (!cycle.rosterLockedAt) throw new AppError(409, 'The admin must lock the roster before members can draw');
     if (!cycle.participants.some((member) => idOf(member) === String(memberId))) {
       throw new AppError(403, 'You are not in this Jangi roster');
@@ -27,7 +27,7 @@ export async function assignJangiDrawPosition({ cycles, cycleId, memberId, rando
       {
         _id: cycle._id,
         __v: cycle.__v,
-        status: { $in: ['planned', 'active'] },
+        status: 'active',
         rosterLockedAt: { $exists: true, $ne: null },
         participants: memberId,
         'drawResults.member': { $ne: memberId },

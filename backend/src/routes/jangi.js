@@ -6,10 +6,12 @@ import Contribution from '../models/Contribution.js';
 import Membership from '../models/Membership.js';
 import Ballot from '../models/Ballot.js';
 import Payout from '../models/Payout.js';
+import AppSettings from '../models/AppSettings.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { assignJangiDrawPosition } from '../services/jangiDraw.js';
+import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
 
 function addCalendarMonths(date, months) {
   const year = date.getUTCFullYear();
@@ -22,11 +24,12 @@ function addCalendarMonths(date, months) {
   return target;
 }
 
-function serializeCycle(cycle, userId) {
+function serializeCycle(cycle, userId, currentCycleId) {
   const data = cycle.toObject();
   const memberId = (member) => String(member?._id || member);
   data.isParticipant = data.participants.some((member) => memberId(member) === String(userId));
   data.myDraw = data.drawResults.find((result) => memberId(result.member) === String(userId)) || null;
+  data.isCurrent = String(data._id) === String(currentCycleId);
   return data;
 }
 
@@ -38,17 +41,20 @@ export function createJangiRouter(env) {
   router.get('/plans', async (_req, res) => res.json(await JangiPlan.find().sort({ code: 1 })));
 
   router.get('/cycles/current', async (_req, res) => {
-    const cycle = await JangiCycle.findOne({ status: 'active' }).sort({ startDate: -1 });
+    const cycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
     res.json(cycle);
   });
 
   router.get('/cycles', async (req, res) => {
-    const cycles = await JangiCycle.find({ status: { $ne: 'cancelled' } })
+    const [cycles, currentCycle] = await Promise.all([
+      JangiCycle.find({ status: { $ne: 'cancelled' } })
       .sort({ startDate: -1 })
       .limit(50)
       .populate('participants', 'name')
-      .populate('drawResults.member', 'name');
-    res.json(cycles.map((cycle) => serializeCycle(cycle, req.user._id)));
+      .populate('drawResults.member', 'name'),
+      getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle }),
+    ]);
+    res.json(cycles.map((cycle) => serializeCycle(cycle, req.user._id, currentCycle?._id)));
   });
 
   router.get('/eligible-members', requirePermission('*'), async (_req, res) => {
@@ -69,7 +75,7 @@ export function createJangiRouter(env) {
 
   router.get('/dashboard', async (req, res) => {
     const membership = await Membership.findOne({ user: req.user._id }).populate('plan');
-    const cycle = await JangiCycle.findOne({ status: 'active' }).sort({ startDate: -1 });
+    const cycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
     if (!cycle) return res.json({ cycle: null, membership, contribution: null, payout: null });
     const contribution = await Contribution.find({ member: req.user._id, cycle: cycle._id }).sort({ month: 1 });
     const paid = contribution.filter((item) => item.status === 'confirmed').reduce((sum, item) => sum + item.amountPaid, 0);
@@ -113,6 +119,28 @@ export function createJangiRouter(env) {
     });
     await AuditLog.create({ actor: req.user._id, action: 'cycle.create', entityType: 'JangiCycle', entityId: cycle._id, after: cycle.toObject(), ip: req.ip });
     res.status(201).json(cycle);
+  });
+
+  router.put('/cycles/:id/select', requirePermission('*'), async (req, res) => {
+    const cycle = await JangiCycle.findById(req.params.id);
+    if (!cycle) throw new AppError(404, 'Cycle not found');
+    if (!['planned', 'active'].includes(cycle.status)) {
+      throw new AppError(409, 'Only a planned or active cycle can be shown to members');
+    }
+    await AppSettings.findOneAndUpdate(
+      { key: 'currentJangiCycleId' },
+      { $set: { value: String(cycle._id), updatedBy: req.user._id } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'cycle.select_current',
+      entityType: 'JangiCycle',
+      entityId: cycle._id,
+      after: { currentJangiCycleId: String(cycle._id), name: cycle.name, status: cycle.status },
+      ip: req.ip,
+    });
+    res.json({ cycleId: cycle._id, name: cycle.name, status: cycle.status });
   });
 
   router.put('/cycles/:id/participants', requirePermission('*'), async (req, res) => {
@@ -177,6 +205,10 @@ export function createJangiRouter(env) {
   });
 
   router.post('/cycles/:id/draw', async (req, res) => {
+    const currentCycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
+    if (!currentCycle || String(currentCycle._id) !== String(req.params.id)) {
+      throw new AppError(409, 'Draws are only open for the admin-selected Jangi');
+    }
     const result = await assignJangiDrawPosition({
       cycles: JangiCycle,
       cycleId: req.params.id,
@@ -200,9 +232,6 @@ export function createJangiRouter(env) {
     if (!cycle) throw new AppError(404, 'Cycle not found');
     if (cycle.status !== 'planned') throw new AppError(409, 'Only a planned cycle can be activated');
     if (!cycle.rosterLockedAt) throw new AppError(409, 'Lock the member roster before activating this cycle');
-    if (cycle.drawResults.length !== cycle.participants.length) {
-      throw new AppError(409, 'Every roster member must draw a payout position before the cycle can be activated');
-    }
     if (cycle.startDate > new Date()) throw new AppError(409, 'This cycle is scheduled to start in the future');
     await JangiCycle.updateMany({ status: 'active', _id: { $ne: cycle._id } }, { status: 'completed' });
     cycle.status = 'active';

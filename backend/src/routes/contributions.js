@@ -3,9 +3,11 @@ import { z } from 'zod';
 import Contribution from '../models/Contribution.js';
 import JangiCycle from '../models/JangiCycle.js';
 import Membership from '../models/Membership.js';
+import AppSettings from '../models/AppSettings.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
+import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
 
 export function createContributionRouter(env) {
   const router = Router();
@@ -27,8 +29,11 @@ export function createContributionRouter(env) {
       evidenceUrl: z.string().url().optional(),
     }).safeParse(req.body);
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
-    const cycle = await JangiCycle.findById(parsed.data.cycleId);
-    if (!cycle || cycle.status !== 'active') throw new AppError(400, 'Payments require an active cycle');
+    const cycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
+    if (!cycle || String(cycle._id) !== String(parsed.data.cycleId)) {
+      throw new AppError(400, 'Payments are only open for the admin-selected Jangi');
+    }
+    if (cycle.status !== 'active') throw new AppError(400, 'Payments require an active cycle');
     const membership = await Membership.findOne({ user: req.user._id }).populate('plan');
     if (!membership?.plan) throw new AppError(400, 'A Jangi plan is required');
     const contribution = await Contribution.findOneAndUpdate(

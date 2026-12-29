@@ -6,7 +6,7 @@ function fakeCycles(participants) {
   const stored = {
     _id: 'cycle-id',
     __v: 0,
-    status: 'planned',
+    status: 'active',
     rosterLockedAt: new Date('2026-01-01T00:00:00.000Z'),
     participants,
     drawResults: [],
@@ -17,7 +17,7 @@ function fakeCycles(participants) {
     stored,
     findById: async (id) => (id === stored._id ? snapshot() : null),
     findOneAndUpdate: async (filter, update) => {
-      if (filter.__v !== stored.__v || !stored.participants.includes(filter.participants)) return null;
+      if (filter.__v !== stored.__v || filter.status !== stored.status || !stored.participants.includes(filter.participants)) return null;
       if (stored.drawResults.some((result) => result.member === filter.participants)) return null;
       if (stored.drawResults.some((result) => result.position === update.$push.drawResults.position)) return null;
       stored.drawResults.push(update.$push.drawResults);
@@ -54,4 +54,14 @@ test('Jangi draw refuses members outside a locked roster', async () => {
     assignJangiDrawPosition({ cycles, cycleId: 'cycle-id', memberId: 'outsider' }),
     /not in this Jangi roster/,
   );
+});
+
+test('Jangi draw remains closed until the cycle is active', async () => {
+  const cycles = fakeCycles(['member-a']);
+  cycles.stored.status = 'planned';
+  await assert.rejects(
+    assignJangiDrawPosition({ cycles, cycleId: 'cycle-id', memberId: 'member-a' }),
+    /opens after the cycle is activated/,
+  );
+  assert.equal(cycles.stored.drawResults.length, 0);
 });
