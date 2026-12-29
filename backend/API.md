@@ -24,7 +24,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - Meetings: `/meetings`, `PATCH /meetings/:id/minutes`
 - Announcements: `/announcements`
 - Notifications: `/notifications`, `/notifications/:id/read`
-- Admin: `/admin/members`, `/admin/members/:id/approve`, `/admin/plans/:code`, `/admin/settings/:key`, `/admin/audit`
+- Admin: `GET /admin/members?status=pending`, `POST /admin/members/:id/approve`, `/admin/plans/:code`, `/admin/settings/:key`, `/admin/audit`
 - Reports: `/reports/overview`
 
 ## Jangi cycles and payout draws

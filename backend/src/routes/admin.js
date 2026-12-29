@@ -21,7 +21,12 @@ export function createAdminRouter(env) {
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => User.findById(id));
   router.use(auth);
 
-  router.get('/members', requirePermission('members:manage'), async (_req, res) => res.json(await User.find().sort({ createdAt: -1 })));
+  router.get('/members', requirePermission('members:manage'), async (req, res) => {
+    const parsed = z.object({ status: z.enum(['pending', 'approved', 'suspended']).optional() }).safeParse(req.query);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    const filter = parsed.data.status ? { status: parsed.data.status } : {};
+    res.json(await User.find(filter).sort({ createdAt: -1 }));
+  });
 
   router.post('/members/:id/approve', requirePermission('members:manage'), async (req, res) => {
     const parsed = z.object({ roles: z.array(z.enum(Object.keys(rolePermissions))).min(1).optional(), permissions: z.array(z.string()).optional() }).safeParse(req.body);
