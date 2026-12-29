@@ -10,7 +10,7 @@ import AppSettings from '../models/AppSettings.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
-import { assignJangiDrawPosition } from '../services/jangiDraw.js';
+import { assignJangiDrawPosition, finalizeJangiDrawPosition } from '../services/jangiDraw.js';
 import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
 
 function addCalendarMonths(date, months) {
@@ -27,10 +27,18 @@ function addCalendarMonths(date, months) {
 function serializeCycle(cycle, userId, currentCycleId) {
   const data = cycle.toObject();
   const memberId = (member) => String(member?._id || member);
+  data.drawRulesVersion = data.drawRulesVersion || 1;
+  data.drawResults = data.drawResults.map((result) => ({
+    ...result,
+    attempts: data.drawRulesVersion < 2 ? 2 : (result.attempts || 1),
+    finalized: data.drawRulesVersion < 2 ? true : Boolean(result.finalized),
+  }));
   data.isParticipant = data.participants.some((member) => memberId(member) === String(userId));
   data.myDraw = data.drawResults.find((result) => memberId(result.member) === String(userId)) || null;
   data.isCurrent = String(data._id) === String(currentCycleId);
   data.isCreator = String(data.createdBy?._id || data.createdBy) === String(userId);
+  data.drawResetCount = data.drawHistory?.length || 0;
+  delete data.drawHistory;
   return data;
 }
 
@@ -126,6 +134,7 @@ export function createJangiRouter(env) {
       durationMonths: 6,
       status: 'planned',
       participants: [req.user._id],
+      drawRulesVersion: 2,
       createdBy: req.user._id,
     });
     await AuditLog.create({ actor: req.user._id, action: 'cycle.create', entityType: 'JangiCycle', entityId: cycle._id, after: cycle.toObject(), ip: req.ip });
@@ -176,7 +185,7 @@ export function createJangiRouter(env) {
     const before = cycle.toObject();
     if (parsed.data.name !== undefined) cycle.name = parsed.data.name;
     if (parsed.data.startDate && parsed.data.startDate.getTime() !== cycle.startDate.getTime()) {
-      if (cycle.drawResults.length || await hasCycleRecords(cycle._id)) {
+      if (cycle.drawResults.length || cycle.drawHistory.length || await hasCycleRecords(cycle._id)) {
         throw new AppError(409, 'Cycle dates cannot be changed after draws, payments, payouts, or ballots exist');
       }
       const startDate = parsed.data.startDate;
@@ -221,7 +230,7 @@ export function createJangiRouter(env) {
     if (!['planned', 'active'].includes(cycle.status)) {
       throw new AppError(409, 'Only planned or active cycles can be deleted');
     }
-    if (cycle.drawResults.length || await hasCycleRecords(cycle._id)) {
+    if (cycle.drawResults.length || cycle.drawHistory.length || await hasCycleRecords(cycle._id)) {
       throw new AppError(409, 'Cycles with draws, payments, payouts, or ballots cannot be deleted');
     }
 
@@ -230,6 +239,7 @@ export function createJangiRouter(env) {
       _id: cycle._id,
       status: cycle.status,
       drawResults: { $size: 0 },
+      $or: [{ drawHistory: { $exists: false } }, { drawHistory: { $size: 0 } }],
     });
     if (!deleted.deletedCount) throw new AppError(409, 'The cycle changed before it could be deleted');
 
@@ -306,6 +316,41 @@ export function createJangiRouter(env) {
     res.json(cycle);
   });
 
+  router.post('/cycles/:id/reset-draws', requirePermission('*'), async (req, res) => {
+    const cycle = await JangiCycle.findById(req.params.id);
+    if (!cycle) throw new AppError(404, 'Cycle not found');
+    if (cycle.status !== 'active' || !cycle.rosterLockedAt) {
+      throw new AppError(409, 'Only the active cycle with a locked roster can reset its draws');
+    }
+    const currentCycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
+    if (!currentCycle || String(currentCycle._id) !== String(cycle._id)) {
+      throw new AppError(409, 'Only the admin-selected Jangi can reset its draws');
+    }
+    if ((cycle.drawRulesVersion || 1) >= 2 || cycle.drawHistory.length) {
+      throw new AppError(409, 'This cycle has already started its two-chance draw round');
+    }
+    if (await Payout.exists({ cycle: cycle._id }) || await Ballot.exists({ cycle: cycle._id })) {
+      throw new AppError(409, 'Draws cannot be reset after a ballot or payout has been created');
+    }
+
+    const before = cycle.drawResults.map((result) => result.toObject());
+    const resetAt = new Date();
+    if (before.length) cycle.drawHistory.push({ resetAt, resetBy: req.user._id, results: before });
+    cycle.drawResults = [];
+    cycle.drawRulesVersion = 2;
+    await cycle.save();
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'cycle.payout.draw.reset',
+      entityType: 'JangiCycle',
+      entityId: cycle._id,
+      before: { drawResults: before },
+      after: { drawResults: [], drawRulesVersion: 2, resetAt },
+      ip: req.ip,
+    });
+    res.json(cycle);
+  });
+
   router.post('/cycles/:id/join-as-creator', requirePermission('*'), async (req, res) => {
     const cycle = await JangiCycle.findById(req.params.id);
     if (!cycle) throw new AppError(404, 'Cycle not found');
@@ -318,7 +363,7 @@ export function createJangiRouter(env) {
     if (cycle.participants.some((member) => String(member?._id || member) === String(req.user._id))) {
       return res.json(cycle);
     }
-    if (cycle.drawResults.length || await Payout.exists({ cycle: cycle._id }) || await Ballot.exists({ cycle: cycle._id })) {
+    if (cycle.drawResults.length || cycle.drawHistory.length || await Payout.exists({ cycle: cycle._id }) || await Ballot.exists({ cycle: cycle._id })) {
       throw new AppError(409, 'The creator must join before draws or payouts begin');
     }
 
@@ -329,6 +374,7 @@ export function createJangiRouter(env) {
         status: { $in: ['planned', 'active'] },
         participants: { $ne: req.user._id },
         drawResults: { $size: 0 },
+        $or: [{ drawHistory: { $exists: false } }, { drawHistory: { $size: 0 } }],
       },
       { $addToSet: { participants: req.user._id }, $inc: { __v: 1 } },
       { new: true },
@@ -345,26 +391,61 @@ export function createJangiRouter(env) {
     res.json(updated);
   });
 
-  router.post('/cycles/:id/draw', async (req, res) => {
+  const requireCurrentDrawCycle = async (req) => {
     const currentCycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
     if (!currentCycle || String(currentCycle._id) !== String(req.params.id)) {
       throw new AppError(409, 'Draws are only open for the admin-selected Jangi');
     }
+  };
+
+  const auditDraw = async (req, result, action) => {
+    await AuditLog.create({
+      actor: req.user._id,
+      action,
+      entityType: 'JangiCycle',
+      entityId: result.cycleId,
+      after: {
+        member: req.user._id,
+        position: result.position,
+        attempts: result.attempts,
+        finalized: result.finalized,
+        drawnAt: result.drawnAt,
+      },
+      ip: req.ip,
+    });
+  };
+
+  router.post('/cycles/:id/draw', async (req, res) => {
+    await requireCurrentDrawCycle(req);
     const result = await assignJangiDrawPosition({
       cycles: JangiCycle,
       cycleId: req.params.id,
       memberId: req.user._id,
     });
-    if (!result.alreadyDrawn) {
-      await AuditLog.create({
-        actor: req.user._id,
-        action: 'cycle.payout.draw',
-        entityType: 'JangiCycle',
-        entityId: result.cycleId,
-        after: { member: req.user._id, position: result.position, drawnAt: result.drawnAt },
-        ip: req.ip,
-      });
-    }
+    if (!result.alreadyDrawn) await auditDraw(req, result, 'cycle.payout.draw');
+    res.json(result);
+  });
+
+  router.post('/cycles/:id/draw/reroll', async (req, res) => {
+    await requireCurrentDrawCycle(req);
+    const result = await assignJangiDrawPosition({
+      cycles: JangiCycle,
+      cycleId: req.params.id,
+      memberId: req.user._id,
+      reroll: true,
+    });
+    if (result.rerolled) await auditDraw(req, result, 'cycle.payout.draw.reroll');
+    res.json(result);
+  });
+
+  router.post('/cycles/:id/draw/keep', async (req, res) => {
+    await requireCurrentDrawCycle(req);
+    const result = await finalizeJangiDrawPosition({
+      cycles: JangiCycle,
+      cycleId: req.params.id,
+      memberId: req.user._id,
+    });
+    if (!result.alreadyFinalized) await auditDraw(req, result, 'cycle.payout.draw.keep');
     res.json(result);
   });
 
@@ -393,6 +474,7 @@ export function createJangiRouter(env) {
         durationMonths: 6,
         status: 'planned',
         participants: [req.user._id],
+        drawRulesVersion: 2,
         createdBy: req.user._id,
       });
       await AuditLog.create({

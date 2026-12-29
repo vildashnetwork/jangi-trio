@@ -32,16 +32,19 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - `GET /jangi/cycles` lists cycles and draw results to approved members, with the admin-selected cycle marked `isCurrent`.
 - `PUT /jangi/cycles/:id/select` sets the member-facing Jangi shown on Home and the Jangi tab (president administrator only); planned and active cycles may be selected.
 - `POST /jangi/cycles` creates a future six-month cycle and automatically adds its creator to the participant roster (president administrator only).
-- `PATCH /jangi/cycles/:id` edits the name and/or dates of a planned or active cycle (president administrator only). Dates are locked after draws, payments, payouts, or ballots exist; active-cycle dates must continue to include today.
-- `DELETE /jangi/cycles/:id` deletes a planned or active cycle only when it has no draws, payments, payouts, or ballots (president administrator only).
+- `PATCH /jangi/cycles/:id` edits the name and/or dates of a planned or active cycle (president administrator only). Dates are locked after draws, draw resets, payments, payouts, or ballots exist; active-cycle dates must continue to include today.
+- `DELETE /jangi/cycles/:id` deletes a planned or active cycle only when it has no draws, draw history, payments, payouts, or ballots (president administrator only).
 - `GET /jangi/eligible-members`, `PUT /jangi/cycles/:id/participants`, and `POST /jangi/cycles/:id/lock-roster` manage the approved-member roster (president administrator only).
 - `POST /jangi/cycles/:id/join-as-creator` lets the cycle's creator add themselves before the first draw or payout, to repair older rosters (president administrator only).
-- `POST /jangi/cycles/:id/draw` assigns the caller's payout position after the cycle is active and its roster is locked.
+- `POST /jangi/cycles/:id/draw` assigns the caller's provisional payout position after the cycle is active and its roster is locked.
+- `POST /jangi/cycles/:id/draw/keep` finalizes the caller's first position.
+- `POST /jangi/cycles/:id/draw/reroll` uses the caller's one optional second attempt. It assigns a different unoccupied position and finalizes it; when no unoccupied position remains, the first position remains provisional for the member to keep.
+- `POST /jangi/cycles/:id/reset-draws` resets an existing legacy draw round for the admin-selected active cycle, preserving the old positions in draw history (president administrator only). Resets are blocked after a payout or ballot exists.
 - `POST /jangi/cycles/:id/activate` activates a scheduled cycle after its start date and after its roster is locked (president administrator only).
 - Only the president administrator can create a six-month cycle, add approved members with a Jangi plan, lock its roster, and activate it.
 - Activating a cycle schedules the next six-month cycle to begin on the current cycle's end date unless another planned or active cycle already covers that period; the administrator triggering activation is added to the new cycle's roster.
 - Approved members can view the admin-selected planned or active cycle. Contributions and draws are only accepted for that selected cycle, and remain unavailable until it is active; only a member on its locked roster can draw.
-- Each member's draw is assigned with server-side cryptographic randomness, stored once, and audited. Retrying a draw returns the member's original position; positions cannot be redrawn or duplicated.
+- Each member gets a provisional position and may keep it or use exactly one reroll. Rerolls can only take an unoccupied position; the initial draw and reroll use server-side cryptographic randomness, and unique position assignment is protected against concurrent requests. Draw and keep actions are audited.
 - Draw positions are the payout order. Submitted contributions still require the existing admin verification flow before they count as confirmed.
 
 ## Financial rules
