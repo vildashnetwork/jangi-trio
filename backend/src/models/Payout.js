@@ -8,6 +8,8 @@ const schema = new mongoose.Schema({
   amount: { type: Number, required: true, min: 1, validate: { validator: Number.isInteger } },
   status: { type: String, enum: ['scheduled', 'approved', 'disbursed', 'cancelled'], default: 'scheduled' },
   scheduledDate: Date,
+  recipientConfirmedAt: Date,
+  recipientConfirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   disbursementReference: String,
   approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   disbursedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
