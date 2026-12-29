@@ -99,10 +99,22 @@ export function createJangiRouter(env) {
     const membership = await Membership.findOne({ user: req.user._id }).populate('plan');
     const cycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });
     if (!cycle) return res.json({ cycle: null, membership, contribution: null, payout: null });
-    const contribution = await Contribution.find({ member: req.user._id, cycle: cycle._id }).sort({ month: 1 });
+    const [cycleDetails, contribution] = await Promise.all([
+      JangiCycle.findById(cycle._id)
+        .populate('participants', 'name')
+        .populate('drawResults.member', 'name'),
+      Contribution.find({ member: req.user._id, cycle: cycle._id }).sort({ month: 1 }),
+    ]);
     const paid = contribution.filter((item) => item.status === 'confirmed').reduce((sum, item) => sum + item.amountPaid, 0);
     const payout = await Payout.findOne({ member: req.user._id, cycle: cycle._id });
-    res.json({ cycle, membership, paid, outstanding: Math.max(0, membership?.plan?.totalContribution - paid), contribution, payout });
+    res.json({
+      cycle: cycleDetails,
+      membership,
+      paid,
+      outstanding: Math.max(0, membership?.plan?.totalContribution - paid),
+      contribution,
+      payout,
+    });
   });
 
   router.put('/me/plan', requirePermission('*'), async (req, res) => {
