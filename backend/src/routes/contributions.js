@@ -17,7 +17,16 @@ export function createContributionRouter(env) {
   router.get('/', async (req, res) => {
     const filter = {};
     if (!req.user.permissions.includes('payments:verify') && !req.user.permissions.includes('*')) filter.member = req.user._id;
-    res.json(await Contribution.find(filter).sort({ month: -1 }).populate('member cycle'));
+    if (req.query.cycleId !== undefined) {
+      const parsed = z.string().regex(/^[\da-f]{24}$/i, 'Invalid cycle ID').safeParse(req.query.cycleId);
+      if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+      filter.cycle = parsed.data;
+    }
+    res.json(await Contribution.find(filter)
+      .sort({ month: -1, paymentDate: -1 })
+      .populate('member', 'name email')
+      .populate('cycle', 'name status')
+      .populate('verifiedBy recordedBy', 'name email'));
   });
 
   router.post('/', async (req, res) => {

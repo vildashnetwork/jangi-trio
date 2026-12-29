@@ -17,7 +17,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 ## Core routes
 
 - Jangi: `/jangi/plans`, `/jangi/cycles/current`, `/jangi/dashboard`, `/jangi/cycles`
-- Contributions: `GET|POST /contributions`, `POST /contributions/:id/verify`
+- Contributions: `GET|POST /contributions`, `GET /contributions?cycleId=<id>` for cycle payment history, `POST /contributions/:id/verify`
 - Savings: `/savings/dashboard`, `/savings/transactions`, `/savings/assistance`, `/savings/assistance/:id/review`
 - Ballots: `/ballots`, `/ballots/:id/conduct`, `/ballots/:id/publish`, `/ballots/:id/lock`
 - Payouts: `/payouts`, `/payouts/:id/disburse`
@@ -46,6 +46,9 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - Approved members can view the admin-selected planned or active cycle. Contributions and draws are only accepted for that selected cycle, and remain unavailable until it is active; only a member on its locked roster can draw.
 - Each member gets a provisional position and may keep it or use exactly one reroll. Rerolls can only take an unoccupied position; the initial draw and reroll use server-side cryptographic randomness, and unique position assignment is protected against concurrent requests. Draw and keep actions are audited.
 - Draw positions are the payout order. Submitted contributions still require the existing admin verification flow before they count as confirmed.
+- Admins can view a cycle's contribution records, amounts, dates, references, review status, and verifier in the control room.
+- `POST /payouts` can schedule a finalized Jangi draw position with an amount and date; a locked-ballot payout remains supported. `GET /payouts?cycleId=<id>` returns that cycle's schedule.
+- `POST /payouts/:id/disburse` records an admin-confirmed payout with a transfer reference and rejects confirmation before its scheduled date.
 
 ## Financial rules
 
@@ -53,7 +56,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - Contribution verification requires `payments:verify` and cannot be performed by the member who submitted or is receiving the payment.
 - Savings mutations and withdrawals require `savings:manage`.
 - Assistance approvals require `assistance:review`.
-- Ballots must be conducted, published, and locked before payout scheduling.
+- Payout scheduling follows finalized Jangi draw positions or, for the legacy ballot flow, a locked ballot.
 - Locking and disbursement operations create audit records.
 
 ## Environment

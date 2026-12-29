@@ -2,9 +2,20 @@ import { Router } from 'express';
 import { z } from 'zod';
 import Payout from '../models/Payout.js';
 import Ballot from '../models/Ballot.js';
+import JangiCycle from '../models/JangiCycle.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
+
+export function matchesFinalizedJangiDraw(cycle, memberId, position) {
+  const draw = cycle?.drawResults?.find((item) => String(item.member?._id || item.member) === String(memberId));
+  if (!draw || draw.position !== position) return false;
+  return (cycle.drawRulesVersion || 1) < 2 || Boolean(draw.finalized) || (draw.attempts || 1) >= 2;
+}
+
+export function isPayoutDateReached(payout, now = new Date()) {
+  return !payout.scheduledDate || new Date(payout.scheduledDate) <= now;
+}
 
 export function createPayoutRouter(env) {
   const router = Router();
@@ -15,12 +26,22 @@ export function createPayoutRouter(env) {
     const filter = req.user.permissions.includes('payouts:manage') || req.user.permissions.includes('*')
       ? {}
       : { member: req.user._id };
-    res.json(await Payout.find(filter).sort({ scheduledDate: 1 }).populate('member cycle'));
+    if (req.query.cycleId !== undefined) {
+      const parsed = z.string().regex(/^[\da-f]{24}$/i, 'Invalid cycle ID').safeParse(req.query.cycleId);
+      if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+      filter.cycle = parsed.data;
+    }
+    res.json(await Payout.find(filter)
+      .sort({ scheduledDate: 1, position: 1 })
+      .populate('member', 'name email')
+      .populate('cycle', 'name status')
+      .populate('ballot', 'name status')
+      .populate('approvedBy disbursedBy', 'name email'));
   });
 
   router.post('/', requirePermission('payouts:manage'), async (req, res) => {
     const parsed = z.object({
-      ballotId: z.string(),
+      ballotId: z.string().optional(),
       memberId: z.string(),
       cycleId: z.string(),
       position: z.number().int().positive(),
@@ -28,18 +49,47 @@ export function createPayoutRouter(env) {
       scheduledDate: z.coerce.date().optional(),
     }).safeParse(req.body);
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
-    const ballot = await Ballot.findById(parsed.data.ballotId);
-    if (!ballot || ballot.status !== 'locked') throw new AppError(409, 'Payout requires a locked ballot');
-    const result = ballot.results.find((item) => String(item.member) === parsed.data.memberId);
-    if (!result || result.position !== parsed.data.position) throw new AppError(400, 'Payout position does not match the locked ballot');
-    const payout = await Payout.create({
-      member: parsed.data.memberId,
-      cycle: parsed.data.cycleId,
-      ballot: ballot._id,
-      position: parsed.data.position,
-      amount: parsed.data.amount,
-      scheduledDate: parsed.data.scheduledDate,
-    });
+    if (!parsed.data.ballotId && !parsed.data.scheduledDate) {
+      throw new AppError(400, 'A scheduled date is required for Jangi draw payouts');
+    }
+    const cycle = await JangiCycle.findById(parsed.data.cycleId);
+    if (!cycle) throw new AppError(404, 'Cycle not found');
+    if (!['active', 'completed'].includes(cycle.status)) throw new AppError(409, 'Payouts can only be scheduled for an active or completed cycle');
+    if (await Payout.exists({ cycle: cycle._id, member: parsed.data.memberId })) {
+      throw new AppError(409, 'A payout is already scheduled for this member in this cycle');
+    }
+
+    let ballotId;
+    if (parsed.data.ballotId) {
+      const ballot = await Ballot.findById(parsed.data.ballotId);
+      if (!ballot || ballot.status !== 'locked' || String(ballot.cycle) !== String(cycle._id)) {
+        throw new AppError(409, 'Payout requires a locked ballot for this cycle');
+      }
+      const result = ballot.results.find((item) => String(item.member) === parsed.data.memberId);
+      if (!result || result.position !== parsed.data.position) {
+        throw new AppError(400, 'Payout position does not match the locked ballot');
+      }
+      ballotId = ballot._id;
+    } else {
+      if (!matchesFinalizedJangiDraw(cycle, parsed.data.memberId, parsed.data.position)) {
+        throw new AppError(409, 'Payout position must match the member’s finalized Jangi draw');
+      }
+    }
+
+    let payout;
+    try {
+      payout = await Payout.create({
+        member: parsed.data.memberId,
+        cycle: parsed.data.cycleId,
+        ...(ballotId ? { ballot: ballotId } : {}),
+        position: parsed.data.position,
+        amount: parsed.data.amount,
+        scheduledDate: parsed.data.scheduledDate,
+      });
+    } catch (error) {
+      if (error?.code === 11000) throw new AppError(409, 'A payout is already scheduled for this member in this cycle');
+      throw error;
+    }
     await AuditLog.create({ actor: req.user._id, action: 'payout.schedule', entityType: 'Payout', entityId: payout._id, after: payout.toObject(), ip: req.ip });
     res.status(201).json(payout);
   });
@@ -47,15 +97,43 @@ export function createPayoutRouter(env) {
   router.post('/:id/disburse', requirePermission('payouts:manage'), async (req, res) => {
     const parsed = z.object({ disbursementReference: z.string().trim().min(1) }).safeParse(req.body);
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
-    const payout = await Payout.findById(req.params.id);
-    if (!payout) throw new AppError(404, 'Payout not found');
-    if (payout.status !== 'scheduled' && payout.status !== 'approved') throw new AppError(409, 'Payout cannot be disbursed');
-    payout.status = 'disbursed';
-    payout.disbursedBy = req.user._id;
-    payout.disbursedAt = new Date();
-    payout.disbursementReference = parsed.data.disbursementReference;
-    await payout.save();
-    await AuditLog.create({ actor: req.user._id, action: 'payout.disburse', entityType: 'Payout', entityId: payout._id, after: payout.toObject(), ip: req.ip });
+    const before = await Payout.findById(req.params.id);
+    if (!before) throw new AppError(404, 'Payout not found');
+    if (before.status !== 'scheduled' && before.status !== 'approved') throw new AppError(409, 'Payout cannot be disbursed');
+    const disbursedAt = new Date();
+    if (!isPayoutDateReached(before, disbursedAt)) {
+      throw new AppError(409, 'This payout cannot be confirmed before its scheduled date');
+    }
+    const payout = await Payout.findOneAndUpdate(
+      {
+        _id: before._id,
+        status: { $in: ['scheduled', 'approved'] },
+        $or: [
+          { scheduledDate: { $exists: false } },
+          { scheduledDate: null },
+          { scheduledDate: { $lte: disbursedAt } },
+        ],
+      },
+      {
+        $set: {
+          status: 'disbursed',
+          disbursedBy: req.user._id,
+          disbursedAt,
+          disbursementReference: parsed.data.disbursementReference,
+        },
+      },
+      { new: true },
+    );
+    if (!payout) throw new AppError(409, 'Payout changed before it could be confirmed');
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'payout.disburse',
+      entityType: 'Payout',
+      entityId: payout._id,
+      before: before.toObject(),
+      after: payout.toObject(),
+      ip: req.ip,
+    });
     res.json(payout);
   });
 

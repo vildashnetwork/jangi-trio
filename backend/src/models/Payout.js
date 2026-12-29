@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 const schema = new mongoose.Schema({
   member: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   cycle: { type: mongoose.Schema.Types.ObjectId, ref: 'JangiCycle', required: true },
-  ballot: { type: mongoose.Schema.Types.ObjectId, ref: 'Ballot', required: true },
+  ballot: { type: mongoose.Schema.Types.ObjectId, ref: 'Ballot' },
   position: { type: Number, required: true },
   amount: { type: Number, required: true, min: 1, validate: { validator: Number.isInteger } },
   status: { type: String, enum: ['scheduled', 'approved', 'disbursed', 'cancelled'], default: 'scheduled' },
