@@ -57,7 +57,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 
 - Monetary values are integer FCFA amounts.
 - Contribution verification requires `payments:verify`; an administrator who is also a Jangi member may verify their own contribution.
-- Gallery posts are available to all approved members. Authenticated members can post Cloudinary-hosted images or videos with an optional caption; the feed is returned newest-first in pages of 24.
+- Gallery posts are available to all approved members. Authenticated members can post albums of up to 10 Cloudinary-hosted images/videos with an optional caption and soundtrack; old single-media posts remain supported. Albums are returned newest-first in pages of 24.
 - Members submit savings deposits through `POST /savings/transactions`; submissions remain pending and do not increase the balance until an administrator with `savings:manage` confirms them through `/savings/transactions/:id/review`.
 - Administrators with `savings:manage` can monitor approved members at `GET /savings/admin` and record a savings payout through `POST /savings/payouts`. The payout must not exceed the member’s available balance and is debited atomically when recorded.
 - Assistance approvals require `assistance:review`.

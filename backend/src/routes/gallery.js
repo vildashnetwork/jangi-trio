@@ -13,12 +13,52 @@ const cloudinaryUrl = z.string().url().refine((value) => {
   }
 }, 'Media must be hosted on Cloudinary');
 
-export const galleryPostSchema = z.object({
+const galleryMediaSchema = z.object({
   mediaUrl: cloudinaryUrl,
   mediaType: z.enum(['image', 'video']),
   thumbnailUrl: cloudinaryUrl.optional(),
-  caption: z.string().trim().max(500).default(''),
 }).strict();
+
+const soundtrackSchema = {
+  audioUrl: cloudinaryUrl.optional(),
+  audioTitle: z.string().trim().max(120).optional(),
+};
+
+const legacyGalleryPostSchema = z.object({
+  mediaUrl: cloudinaryUrl,
+  mediaType: z.enum(['image', 'video']),
+  thumbnailUrl: cloudinaryUrl.optional(),
+  ...soundtrackSchema,
+  caption: z.string().trim().max(500).default(''),
+}).strict().refine((post) => !post.audioTitle || post.audioUrl, {
+  message: 'A soundtrack URL is required when a title is provided',
+  path: ['audioUrl'],
+});
+
+const albumGalleryPostSchema = z.object({
+  media: z.array(galleryMediaSchema).min(1).max(10),
+  ...soundtrackSchema,
+  caption: z.string().trim().max(500).default(''),
+}).strict().refine((post) => !post.audioTitle || post.audioUrl, {
+  message: 'A soundtrack URL is required when a title is provided',
+  path: ['audioUrl'],
+});
+
+export const galleryPostSchema = z.union([albumGalleryPostSchema, legacyGalleryPostSchema]).transform((post) => {
+  const media = post.media || [{
+    mediaUrl: post.mediaUrl,
+    mediaType: post.mediaType,
+    ...(post.thumbnailUrl ? { thumbnailUrl: post.thumbnailUrl } : {}),
+  }];
+  const first = media[0];
+  return {
+    ...post,
+    media,
+    mediaUrl: first.mediaUrl,
+    mediaType: first.mediaType,
+    ...(first.thumbnailUrl ? { thumbnailUrl: first.thumbnailUrl } : {}),
+  };
+});
 
 const PAGE_SIZE = 24;
 
