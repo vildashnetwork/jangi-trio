@@ -6,6 +6,7 @@ import { createApp } from './app.js';
 import JangiPlan from './models/JangiPlan.js';
 import User from './models/User.js';
 import { ensureInitialAdmin } from './services/bootstrapAdmin.js';
+import { startRenderKeepAlive } from './services/renderKeepAlive.js';
 
 const env = loadEnv();
 dns.setServers(['1.1.1.1', '8.8.8.8']);
@@ -42,6 +43,7 @@ await JangiPlan.bulkWrite([
     },
   },
 ]);
+if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);
 createApp(env).listen(env.PORT, env.HOST, () => {
   console.log(`API listening on http://${env.HOST}:${env.PORT}`);
 });
