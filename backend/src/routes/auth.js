@@ -113,6 +113,23 @@ export function createAuthRouter(env, {
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => users.findById(id).select('+passwordHash'));
 
   router.get('/me', auth, (req, res) => res.json(publicUser(req.user)));
+  router.patch('/me', auth, async (req, res) => {
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(100).optional(),
+      picture: z.string().url().max(2048).refine((value) => {
+        const url = new URL(value);
+        return url.protocol === 'https:' && url.hostname === 'res.cloudinary.com';
+      }, 'Profile pictures must use a secure Cloudinary URL').optional(),
+    }).strict().refine((profile) => profile.name !== undefined || profile.picture !== undefined, {
+      message: 'Enter a name or profile picture to update',
+    }).safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+
+    if (parsed.data.name !== undefined) req.user.name = parsed.data.name;
+    if (parsed.data.picture !== undefined) req.user.picture = parsed.data.picture;
+    await req.user.save();
+    res.json({ user: publicUser(req.user) });
+  });
 
   const findOrCreateGoogleUser = async (payload) => {
     if (!payload?.sub || !payload.email || payload.email_verified !== true) throw new AppError(401, 'Google identity must include a verified email');
