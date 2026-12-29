@@ -18,7 +18,7 @@ test('admin member screens stay personal unless they explicitly request the admi
   );
 });
 
-test('admin Jangi membership defaults to Full Name without replacing an existing plan', async () => {
+test('admin Jangi membership is provisioned as an approved Full Name player', async () => {
   const adminWithoutPlan = { _id: 'admin-full' };
   const adminWithPlan = {
     _id: 'admin-existing',
@@ -38,6 +38,6 @@ test('admin Jangi membership defaults to Full Name without replacing an existing
 
   assert.equal(created[0].plan, 'full-plan');
   assert.equal(created[0].status, 'approved');
-  assert.equal(adminWithPlan.plan, 'half-plan');
+  assert.equal(adminWithPlan.plan, 'full-plan');
   assert.equal(adminWithPlan.status, 'approved');
 });
