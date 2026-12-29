@@ -33,6 +33,15 @@ function serializeCycle(cycle, userId, currentCycleId) {
   return data;
 }
 
+async function hasCycleRecords(cycleId) {
+  const [contribution, payout, ballot] = await Promise.all([
+    Contribution.exists({ cycle: cycleId }),
+    Payout.exists({ cycle: cycleId }),
+    Ballot.exists({ cycle: cycleId }),
+  ]);
+  return Boolean(contribution || payout || ballot);
+}
+
 export function createJangiRouter(env) {
   const router = Router();
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
@@ -115,6 +124,7 @@ export function createJangiRouter(env) {
       endDate,
       durationMonths: 6,
       status: 'planned',
+      participants: [req.user._id],
       createdBy: req.user._id,
     });
     await AuditLog.create({ actor: req.user._id, action: 'cycle.create', entityType: 'JangiCycle', entityId: cycle._id, after: cycle.toObject(), ip: req.ip });
@@ -141,6 +151,97 @@ export function createJangiRouter(env) {
       ip: req.ip,
     });
     res.json({ cycleId: cycle._id, name: cycle.name, status: cycle.status });
+  });
+
+  router.patch('/cycles/:id', requirePermission('*'), async (req, res) => {
+    const parsed = z.object({
+      name: z.string().trim().min(2).optional(),
+      startDate: z.coerce.date().optional(),
+    }).refine((value) => value.name !== undefined || value.startDate !== undefined, 'Provide a cycle name or start date').safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+
+    if (typeof req.body.startDate === 'string'
+      && /^\d{4}-\d{2}-\d{2}/.test(req.body.startDate)
+      && parsed.data.startDate?.toISOString().slice(0, 10) !== req.body.startDate.slice(0, 10)) {
+      throw new AppError(400, 'Enter a valid cycle start date');
+    }
+
+    const cycle = await JangiCycle.findById(req.params.id);
+    if (!cycle) throw new AppError(404, 'Cycle not found');
+    if (!['planned', 'active'].includes(cycle.status)) {
+      throw new AppError(409, 'Only planned or active cycles can be edited');
+    }
+
+    const before = cycle.toObject();
+    if (parsed.data.name !== undefined) cycle.name = parsed.data.name;
+    if (parsed.data.startDate && parsed.data.startDate.getTime() !== cycle.startDate.getTime()) {
+      if (cycle.drawResults.length || await hasCycleRecords(cycle._id)) {
+        throw new AppError(409, 'Cycle dates cannot be changed after draws, payments, payouts, or ballots exist');
+      }
+      const startDate = parsed.data.startDate;
+      const endDate = addCalendarMonths(startDate, 6);
+      if (cycle.status === 'planned') {
+        const today = new Date();
+        today.setUTCHours(0, 0, 0, 0);
+        if (startDate < today) throw new AppError(400, 'A planned cycle cannot start in the past');
+      } else {
+        const now = new Date();
+        if (startDate > now || endDate <= now) {
+          throw new AppError(400, 'An active cycle must include today within its six-month dates');
+        }
+      }
+      const overlappingCycle = await JangiCycle.findOne({
+        _id: { $ne: cycle._id },
+        status: { $in: ['planned', 'active'] },
+        startDate: { $lt: endDate },
+        endDate: { $gt: startDate },
+      });
+      if (overlappingCycle) throw new AppError(409, 'Another planned or active Jangi cycle overlaps these dates');
+      cycle.startDate = startDate;
+      cycle.endDate = endDate;
+    }
+
+    await cycle.save();
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'cycle.update',
+      entityType: 'JangiCycle',
+      entityId: cycle._id,
+      before,
+      after: cycle.toObject(),
+      ip: req.ip,
+    });
+    res.json(cycle);
+  });
+
+  router.delete('/cycles/:id', requirePermission('*'), async (req, res) => {
+    const cycle = await JangiCycle.findById(req.params.id);
+    if (!cycle) throw new AppError(404, 'Cycle not found');
+    if (!['planned', 'active'].includes(cycle.status)) {
+      throw new AppError(409, 'Only planned or active cycles can be deleted');
+    }
+    if (cycle.drawResults.length || await hasCycleRecords(cycle._id)) {
+      throw new AppError(409, 'Cycles with draws, payments, payouts, or ballots cannot be deleted');
+    }
+
+    const before = cycle.toObject();
+    const deleted = await JangiCycle.deleteOne({
+      _id: cycle._id,
+      status: cycle.status,
+      drawResults: { $size: 0 },
+    });
+    if (!deleted.deletedCount) throw new AppError(409, 'The cycle changed before it could be deleted');
+
+    await AppSettings.deleteOne({ key: 'currentJangiCycleId', value: String(cycle._id) });
+    await AuditLog.create({
+      actor: req.user._id,
+      action: 'cycle.delete',
+      entityType: 'JangiCycle',
+      entityId: cycle._id,
+      before,
+      ip: req.ip,
+    });
+    res.status(204).end();
   });
 
   router.put('/cycles/:id/participants', requirePermission('*'), async (req, res) => {
@@ -251,6 +352,7 @@ export function createJangiRouter(env) {
         endDate: nextEndDate,
         durationMonths: 6,
         status: 'planned',
+        participants: [req.user._id],
         createdBy: req.user._id,
       });
       await AuditLog.create({
