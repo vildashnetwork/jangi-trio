@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import { Stack } from 'expo-router';
 import * as LocalAuthentication from 'expo-local-authentication';
-import * as SecureStore from 'expo-secure-store';
-import { getSession } from '../src/api';
+import { getSession, getStoredItem } from '../src/api';
 
 export default function Layout() {
   const [ready, setReady] = useState(false);
@@ -10,8 +10,8 @@ export default function Layout() {
   useEffect(() => {
     (async () => {
       const session = await getSession();
-      if (session.accessToken) {
-        const enabled = await SecureStore.getItemAsync('biometricEnabled');
+      if (session.accessToken && Platform.OS !== 'web') {
+        const enabled = await getStoredItem('biometricEnabled');
         if (enabled === 'true') {
           const types = await LocalAuthentication.supportedAuthenticationTypesAsync();
           if (types.length) await LocalAuthentication.authenticateAsync({ promptMessage: 'Unlock Jangi Management' });

@@ -1,34 +1,66 @@
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import { appConfig } from './config';
 
 export const API_URL = appConfig.apiBaseUrl;
 
+function webStorage() {
+  if (!globalThis.localStorage) throw new Error('Browser storage is unavailable');
+  return globalThis.localStorage;
+}
+
+export async function getStoredItem(key) {
+  return Platform.OS === 'web' ? webStorage().getItem(key) : SecureStore.getItemAsync(key);
+}
+
+export async function setStoredItem(key, value) {
+  if (Platform.OS === 'web') webStorage().setItem(key, value);
+  else await SecureStore.setItemAsync(key, value);
+}
+
+export async function deleteStoredItem(key) {
+  if (Platform.OS === 'web') webStorage().removeItem(key);
+  else await SecureStore.deleteItemAsync(key);
+}
+
 export async function getSession() {
-  const accessToken = await SecureStore.getItemAsync('accessToken');
-  const refreshToken = await SecureStore.getItemAsync('refreshToken');
-  const idToken = await SecureStore.getItemAsync('idToken');
-  const registrationToken = await SecureStore.getItemAsync('registrationToken');
-  const user = await SecureStore.getItemAsync('user');
+  const [accessToken, refreshToken, idToken, registrationToken, user] = await Promise.all([
+    getStoredItem('accessToken'),
+    getStoredItem('refreshToken'),
+    getStoredItem('idToken'),
+    getStoredItem('registrationToken'),
+    getStoredItem('user'),
+  ]);
   return { accessToken, refreshToken, idToken, registrationToken, user: user ? JSON.parse(user) : null };
 }
 
 export async function saveSession(session) {
-  await Promise.all([
-    session.accessToken && SecureStore.setItemAsync('accessToken', session.accessToken),
-    session.refreshToken && SecureStore.setItemAsync('refreshToken', session.refreshToken),
-    session.idToken && SecureStore.setItemAsync('idToken', session.idToken),
-    session.registrationToken && SecureStore.setItemAsync('registrationToken', session.registrationToken),
-    session.user && SecureStore.setItemAsync('user', JSON.stringify(session.user)),
-  ]);
+  const values = [
+    ['accessToken', session.accessToken],
+    ['refreshToken', session.refreshToken],
+    ['idToken', session.idToken],
+    ['registrationToken', session.registrationToken],
+    ['user', session.user ? JSON.stringify(session.user) : undefined],
+  ].filter(([, value]) => value != null);
+  await Promise.all(values.map(([key, value]) => setStoredItem(key, String(value))));
 }
 
 export async function clearSession() {
-  await Promise.all(['accessToken', 'refreshToken', 'idToken', 'registrationToken', 'user'].map((key) => SecureStore.deleteItemAsync(key)));
+  await Promise.all(['accessToken', 'refreshToken', 'idToken', 'registrationToken', 'user'].map(deleteStoredItem));
 }
 
-export async function api(path, options = {}) {
-  const { accessToken } = await getSession();
-  const response = await fetch(`${API_URL}${path}`, {
+const publicAuthPaths = new Set([
+  '/auth/google',
+  '/auth/google/start',
+  '/auth/google/exchange',
+  '/auth/email/login',
+  '/auth/email/register',
+  '/auth/register',
+  '/auth/refresh',
+]);
+
+async function sendRequest(path, options, accessToken) {
+  return fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
@@ -36,7 +68,44 @@ export async function api(path, options = {}) {
       ...(options.headers || {}),
     },
   });
-  const data = await response.json().catch(() => null);
+}
+
+async function responseData(response) {
+  return response.json().catch(() => null);
+}
+
+export async function api(path, options = {}) {
+  let session = await getSession();
+  let response = await sendRequest(path, options, session.accessToken);
+  let data = await responseData(response);
+
+  if (response.status === 401 && session.accessToken && !publicAuthPaths.has(path.split('?')[0])) {
+    if (!session.refreshToken) {
+      await clearSession();
+      throw new Error('Session expired. Please sign in again.');
+    }
+
+    const refreshResponse = await fetch(`${API_URL}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refreshToken }),
+    });
+    const refreshed = await responseData(refreshResponse);
+    if (!refreshResponse.ok || typeof refreshed?.accessToken !== 'string' || typeof refreshed?.refreshToken !== 'string') {
+      await clearSession();
+      throw new Error('Session expired. Please sign in again.');
+    }
+
+    session = { ...session, accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken };
+    await saveSession({ accessToken: session.accessToken, refreshToken: session.refreshToken });
+    response = await sendRequest(path, options, session.accessToken);
+    data = await responseData(response);
+    if (response.status === 401) {
+      await clearSession();
+      throw new Error('Session expired. Please sign in again.');
+    }
+  }
+
   if (!response.ok) throw new Error(data?.error || `Request failed (${response.status})`);
   return data;
 }
