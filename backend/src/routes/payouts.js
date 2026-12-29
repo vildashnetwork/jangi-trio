@@ -4,6 +4,7 @@ import Payout from '../models/Payout.js';
 import Ballot from '../models/Ballot.js';
 import JangiCycle from '../models/JangiCycle.js';
 import AuditLog from '../models/AuditLog.js';
+import Notification from '../models/Notification.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getMemberDataFilter } from '../services/memberDataScope.js';
@@ -223,6 +224,21 @@ export function createPayoutRouter(env) {
       after: payout.toObject(),
       ip: req.ip,
     });
+    if (String(payout.member) !== String(req.user._id)) {
+      await Notification.create({
+        recipient: payout.member,
+        type: 'financial_confirmation',
+        title: 'Jangi payout confirmed',
+        body: `Your Jangi payout of ${payout.amount.toLocaleString()} FCFA has been confirmed.`,
+        data: {
+          celebration: {
+            title: 'Payout confirmed!',
+            message: 'Your Jangi payout has been confirmed.',
+            amount: payout.amount,
+          },
+        },
+      });
+    }
     res.json(payout);
   });
 

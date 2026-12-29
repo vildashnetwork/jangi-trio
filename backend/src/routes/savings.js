@@ -6,6 +6,7 @@ import SavingsAccount from '../models/SavingsAccount.js';
 import SavingsTransaction from '../models/SavingsTransaction.js';
 import AssistanceRequest from '../models/AssistanceRequest.js';
 import AuditLog from '../models/AuditLog.js';
+import Notification from '../models/Notification.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getMemberDataFilter } from '../services/memberDataScope.js';
@@ -153,6 +154,21 @@ export function createSavingsRouter(env) {
             { $inc: { balance: transaction.amount } },
             { session },
           );
+          if (String(transaction.member) !== String(req.user._id)) {
+            await Notification.create([{
+              recipient: transaction.member,
+              type: 'financial_confirmation',
+              title: 'Savings payment confirmed',
+              body: `Your savings payment of ${transaction.amount.toLocaleString()} FCFA has been confirmed.`,
+              data: {
+                celebration: {
+                  title: 'Payment confirmed!',
+                  message: 'Your savings payment has been received.',
+                  amount: transaction.amount,
+                },
+              },
+            }], { session });
+          }
         }
         await AuditLog.create([{
           actor: req.user._id,
@@ -216,6 +232,21 @@ export function createSavingsRouter(env) {
           after: transaction.toObject(),
           ip: req.ip,
         }], { session });
+        if (String(account.member) !== String(req.user._id)) {
+          await Notification.create([{
+            recipient: account.member,
+            type: 'financial_confirmation',
+            title: 'Savings payout confirmed',
+            body: `Your savings withdrawal of ${parsed.data.amount.toLocaleString()} FCFA has been confirmed.`,
+            data: {
+              celebration: {
+                title: 'Savings payout confirmed!',
+                message: 'Your savings withdrawal has been recorded.',
+                amount: parsed.data.amount,
+              },
+            },
+          }], { session });
+        }
       });
     } finally {
       await session.endSession();

@@ -5,6 +5,7 @@ import JangiCycle from '../models/JangiCycle.js';
 import Membership from '../models/Membership.js';
 import AppSettings from '../models/AppSettings.js';
 import AuditLog from '../models/AuditLog.js';
+import Notification from '../models/Notification.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
@@ -95,12 +96,28 @@ export function createContributionRouter(env) {
     const before = await Contribution.findById(req.params.id);
     if (!before) throw new AppError(404, 'Contribution not found');
     if (String(before.member) === String(req.user._id)) throw new AppError(403, 'A member cannot verify their own payment');
+    if (before.status !== 'submitted') throw new AppError(409, 'Contribution has already been reviewed');
     before.status = parsed.data.decision;
     before.verifiedBy = req.user._id;
     before.verifiedAt = new Date();
     before.adminNote = parsed.data.note;
     before.rejectionReason = parsed.data.reason;
     await before.save();
+    if (parsed.data.decision === 'confirmed' && String(before.member) !== String(req.user._id)) {
+      await Notification.create({
+        recipient: before.member,
+        type: 'financial_confirmation',
+        title: 'Jangi payment confirmed',
+        body: `Your Jangi contribution of ${before.amountPaid.toLocaleString()} FCFA has been confirmed.`,
+        data: {
+          celebration: {
+            title: 'Payment confirmed!',
+            message: 'Your Jangi contribution has been confirmed.',
+            amount: before.amountPaid,
+          },
+        },
+      });
+    }
     await AuditLog.create({ actor: req.user._id, action: `contribution.${parsed.data.decision}`, entityType: 'Contribution', entityId: before._id, before: before.toObject(), after: before.toObject(), reason: parsed.data.reason, ip: req.ip });
     res.json(before);
   });
