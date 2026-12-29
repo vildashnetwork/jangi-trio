@@ -5,6 +5,7 @@ import Payout from '../src/models/Payout.js';
 import {
   isPayoutReadyForAdminConfirmation,
   isPayoutDateReached,
+  isPayoutRecipientConfirmationOpen,
   matchesFinalizedJangiDraw,
   nextJangiPayoutPosition,
 } from '../src/routes/payouts.js';
@@ -32,6 +33,18 @@ test('payout confirmation is unavailable until its scheduled date', () => {
   assert.equal(isPayoutDateReached({ scheduledDate: new Date('2026-12-30T00:00:00.000Z') }, now), false);
   assert.equal(isPayoutDateReached({ scheduledDate: new Date('2026-12-29T09:00:00.000Z') }, now), true);
   assert.equal(isPayoutDateReached({}, now), true);
+});
+
+test('only a scheduled payout whose date has arrived can be confirmed by its recipient', () => {
+  const now = new Date('2026-12-29T10:00:00.000Z');
+  const payout = { status: 'scheduled', scheduledDate: new Date('2026-12-30T00:00:00.000Z') };
+
+  assert.equal(isPayoutRecipientConfirmationOpen(payout, now), false);
+  payout.scheduledDate = new Date('2026-12-29T09:00:00.000Z');
+  assert.equal(isPayoutRecipientConfirmationOpen(payout, now), true);
+  assert.equal(isPayoutRecipientConfirmationOpen({ ...payout, scheduledDate: undefined }, now), false);
+  assert.equal(isPayoutRecipientConfirmationOpen({ ...payout, recipientConfirmedAt: now }, now), false);
+  assert.equal(isPayoutRecipientConfirmationOpen({ ...payout, status: 'disbursed' }, now), false);
 });
 
 test('admin confirmation requires both the scheduled date and the recipient acknowledgement', () => {

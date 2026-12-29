@@ -17,6 +17,13 @@ export function isPayoutDateReached(payout, now = new Date()) {
   return !payout.scheduledDate || new Date(payout.scheduledDate) <= now;
 }
 
+export function isPayoutRecipientConfirmationOpen(payout, now = new Date()) {
+  return ['scheduled', 'approved'].includes(payout.status)
+    && Boolean(payout.scheduledDate)
+    && isPayoutDateReached(payout, now)
+    && !payout.recipientConfirmedAt;
+}
+
 export function isPayoutReadyForAdminConfirmation(payout, now = new Date()) {
   return ['scheduled', 'approved'].includes(payout.status)
     && isPayoutDateReached(payout, now)
@@ -127,14 +134,17 @@ export function createPayoutRouter(env) {
     if (String(before.member) !== String(req.user._id)) {
       throw new AppError(403, 'Only the payout recipient can confirm receipt');
     }
-    if (before.status !== 'scheduled' && before.status !== 'approved') {
-      throw new AppError(409, 'This payout is not awaiting receipt confirmation');
+    if (!before.scheduledDate) {
+      throw new AppError(409, 'The admin must schedule this payout before you can confirm receipt');
     }
-    if (!isPayoutDateReached(before)) {
+    if (!isPayoutRecipientConfirmationOpen(before)) {
+      if (before.status !== 'scheduled' && before.status !== 'approved') {
+        throw new AppError(409, 'This payout is not awaiting receipt confirmation');
+      }
+      if (before.recipientConfirmedAt) {
+        throw new AppError(409, 'Receipt has already been confirmed');
+      }
       throw new AppError(409, 'You can only confirm receipt on or after the scheduled date');
-    }
-    if (before.recipientConfirmedAt) {
-      throw new AppError(409, 'Receipt has already been confirmed');
     }
 
     const recipientConfirmedAt = new Date();
@@ -143,6 +153,7 @@ export function createPayoutRouter(env) {
         _id: before._id,
         member: req.user._id,
         status: { $in: ['scheduled', 'approved'] },
+        scheduledDate: { $lte: recipientConfirmedAt },
         $or: [{ recipientConfirmedAt: { $exists: false } }, { recipientConfirmedAt: null }],
       },
       { $set: { recipientConfirmedAt, recipientConfirmedBy: req.user._id } },
