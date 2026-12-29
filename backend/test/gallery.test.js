@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { galleryPostSchema } from '../src/routes/gallery.js';
+import jwt from 'jsonwebtoken';
+import { createApp } from '../src/app.js';
+import { galleryPostSchema, galleryUpdateSchema } from '../src/routes/gallery.js';
+
+const secret = 'g'.repeat(32);
 
 test('gallery posts accept Cloudinary images and videos and trim captions', () => {
   const image = galleryPostSchema.parse({
@@ -69,4 +73,109 @@ test('gallery posts reject external media URLs and invalid media types', () => {
     media: [{ mediaUrl: 'https://res.cloudinary.com/demo/image/upload/one.jpg', mediaType: 'image' }],
     audioUrl: 'https://example.com/music.mp3',
   }).success, false);
+  assert.equal(galleryPostSchema.safeParse({
+    media: [{ mediaUrl: 'https://res.cloudinary.com/demo/image/upload/one.jpg', mediaType: 'image' }],
+    audioTitle: 'Missing file',
+  }).success, false);
+});
+
+test('gallery updates allow captions and non-empty Cloudinary media lists only', () => {
+  assert.equal(galleryUpdateSchema.safeParse({ caption: ' New caption ' }).data.caption, 'New caption');
+  assert.equal(galleryUpdateSchema.safeParse({
+    media: [{ mediaUrl: 'https://res.cloudinary.com/demo/image/upload/one.jpg', mediaType: 'image' }],
+  }).success, true);
+  assert.equal(galleryUpdateSchema.safeParse({}).success, false);
+  assert.equal(galleryUpdateSchema.safeParse({ media: [] }).success, false);
+});
+
+test('members can edit and delete only their own gallery albums', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const otherMemberId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const postId = '0123456789abcdef01234567';
+  let saveCount = 0;
+  let deleteCount = 0;
+  const post = {
+    _id: postId,
+    member: memberId,
+    caption: 'Old caption',
+    media: [
+      { mediaUrl: 'https://res.cloudinary.com/demo/image/upload/old.jpg', mediaType: 'image' },
+      { mediaUrl: 'https://res.cloudinary.com/demo/image/upload/kept.jpg', mediaType: 'image' },
+    ],
+    mediaUrl: 'https://res.cloudinary.com/demo/image/upload/old.jpg',
+    mediaType: 'image',
+    save: async () => { saveCount += 1; },
+    populate: async () => post,
+    deleteOne: async () => { deleteCount += 1; },
+  };
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+  }, {
+    galleryPosts: { findById: async (id) => (id === postId ? post : null) },
+    loadGalleryUser: async (id) => ({
+      _id: id,
+      status: 'approved',
+    }),
+  }).listen(0);
+
+  try {
+    const url = `http://localhost:${server.address().port}/api/gallery/${postId}`;
+    const headers = {
+      Authorization: `Bearer ${jwt.sign({ sub: memberId, type: 'access' }, secret)}`,
+      'Content-Type': 'application/json',
+    };
+    const updated = await fetch(url, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        caption: 'Updated caption',
+        media: [{ mediaUrl: 'https://res.cloudinary.com/demo/image/upload/kept.jpg', mediaType: 'image' }],
+      }),
+    });
+    const updatedPost = await updated.json();
+    assert.equal(updated.status, 200);
+    assert.equal(updatedPost.caption, 'Updated caption');
+    assert.equal(updatedPost.media.length, 1);
+    assert.equal(post.mediaUrl, updatedPost.mediaUrl);
+    assert.equal(saveCount, 1);
+
+    const removed = await fetch(url, { method: 'DELETE', headers });
+    assert.equal(removed.status, 204);
+    assert.equal(deleteCount, 1);
+
+    const otherMemberPost = { ...post, member: memberId };
+    const otherServer = createApp({
+      NODE_ENV: 'test',
+      CORS_ORIGIN: 'http://a',
+      JWT_ACCESS_SECRET: secret,
+    }, {
+      galleryPosts: { findById: async () => otherMemberPost },
+      loadGalleryUser: async (id) => ({ _id: id, status: 'approved' }),
+    }).listen(0);
+    try {
+      const otherHeaders = {
+        Authorization: `Bearer ${jwt.sign({ sub: otherMemberId, type: 'access' }, secret)}`,
+        'Content-Type': 'application/json',
+      };
+      const forbiddenEdit = await fetch(`http://localhost:${otherServer.address().port}/api/gallery/${postId}`, {
+        method: 'PATCH',
+        headers: otherHeaders,
+        body: JSON.stringify({ caption: 'Not mine' }),
+      });
+      const forbiddenDelete = await fetch(`http://localhost:${otherServer.address().port}/api/gallery/${postId}`, {
+        method: 'DELETE',
+        headers: otherHeaders,
+      });
+      assert.equal(forbiddenEdit.status, 404);
+      assert.equal(forbiddenDelete.status, 404);
+      assert.equal(saveCount, 1);
+      assert.equal(deleteCount, 1);
+    } finally {
+      otherServer.close();
+    }
+  } finally {
+    server.close();
+  }
 });

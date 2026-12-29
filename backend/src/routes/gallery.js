@@ -60,11 +60,25 @@ export const galleryPostSchema = z.union([albumGalleryPostSchema, legacyGalleryP
   };
 });
 
+export const galleryUpdateSchema = z.object({
+  media: z.array(galleryMediaSchema).min(1).max(10).optional(),
+  caption: z.string().trim().max(500).optional(),
+}).strict().refine((post) => Object.keys(post).length > 0, {
+  message: 'Provide a caption or media update',
+});
+
+export function isGalleryPostOwner(post, memberId) {
+  return String(post.member?._id || post.member) === String(memberId);
+}
+
 const PAGE_SIZE = 24;
 
-export function createGalleryRouter(env) {
+export function createGalleryRouter(env, dependencies = {}) {
   const router = Router();
-  const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
+  const galleryPosts = dependencies.galleryPosts || GalleryPost;
+  const loadUser = dependencies.loadGalleryUser
+    || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
+  const auth = requireAuth(env.JWT_ACCESS_SECRET, loadUser);
   router.use(auth);
 
   router.get('/', async (req, res) => {
@@ -75,7 +89,7 @@ export function createGalleryRouter(env) {
       filter = { _id: { $lt: parsed.data } };
     }
 
-    const records = await GalleryPost.find(filter)
+    const records = await galleryPosts.find(filter)
       .sort({ _id: -1 })
       .limit(PAGE_SIZE + 1)
       .populate('member', 'name picture')
@@ -91,9 +105,38 @@ export function createGalleryRouter(env) {
   router.post('/', async (req, res) => {
     const parsed = galleryPostSchema.safeParse(req.body);
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
-    const post = await GalleryPost.create({ ...parsed.data, member: req.user._id });
+    const post = await galleryPosts.create({ ...parsed.data, member: req.user._id });
     await post.populate('member', 'name picture');
     res.status(201).json(post);
+  });
+
+  router.patch('/:id', async (req, res) => {
+    const parsedId = z.string().regex(/^[\da-f]{24}$/i, 'Invalid gallery post ID').safeParse(req.params.id);
+    if (!parsedId.success) throw new AppError(400, parsedId.error.issues[0].message);
+    const parsed = galleryUpdateSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+
+    const post = await galleryPosts.findById(parsedId.data);
+    if (!post || !isGalleryPostOwner(post, req.user._id)) throw new AppError(404, 'Gallery post not found');
+    if (parsed.data.caption !== undefined) post.caption = parsed.data.caption;
+    if (parsed.data.media) {
+      post.media = parsed.data.media;
+      post.mediaUrl = parsed.data.media[0].mediaUrl;
+      post.mediaType = parsed.data.media[0].mediaType;
+      post.thumbnailUrl = parsed.data.media[0].thumbnailUrl;
+    }
+    await post.save();
+    await post.populate('member', 'name picture');
+    res.json(post);
+  });
+
+  router.delete('/:id', async (req, res) => {
+    const parsedId = z.string().regex(/^[\da-f]{24}$/i, 'Invalid gallery post ID').safeParse(req.params.id);
+    if (!parsedId.success) throw new AppError(400, parsedId.error.issues[0].message);
+    const post = await galleryPosts.findById(parsedId.data);
+    if (!post || !isGalleryPostOwner(post, req.user._id)) throw new AppError(404, 'Gallery post not found');
+    await post.deleteOne();
+    res.status(204).end();
   });
 
   return router;

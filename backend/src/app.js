@@ -40,7 +40,7 @@ export function createApp(env, dependencies = {}) {
   app.use('/api/savings', createSavingsRouter(env));
   app.use('/api/ballots', createBallotRouter(env));
   app.use('/api/payouts', createPayoutRouter(env));
-  app.use('/api/gallery', createGalleryRouter(env));
+  app.use('/api/gallery', createGalleryRouter(env, dependencies));
   app.use('/api', createOperationsRouter(env));
 
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('./models/User.js').then(({ default: User }) => User.findById(id)));
