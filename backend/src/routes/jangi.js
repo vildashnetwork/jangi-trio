@@ -12,6 +12,7 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { assignJangiDrawPosition, finalizeJangiDrawPosition } from '../services/jangiDraw.js';
 import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
+import { ensureJangiPlans } from '../services/jangiPlans.js';
 
 function addCalendarMonths(date, months) {
   const year = date.getUTCFullYear();
@@ -56,7 +57,10 @@ export function createJangiRouter(env) {
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
 
   router.use(auth);
-  router.get('/plans', async (_req, res) => res.json(await JangiPlan.find().sort({ code: 1 })));
+  router.get('/plans', async (_req, res) => {
+    await ensureJangiPlans();
+    res.json(await JangiPlan.find().sort({ code: 1 }));
+  });
 
   router.get('/cycles/current', async (_req, res) => {
     const cycle = await getCurrentJangiCycle({ settings: AppSettings, cycles: JangiCycle });

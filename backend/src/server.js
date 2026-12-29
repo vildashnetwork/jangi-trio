@@ -3,9 +3,9 @@ import dns from 'node:dns';
 import mongoose from 'mongoose';
 import { loadEnv } from './config/env.js';
 import { createApp } from './app.js';
-import JangiPlan from './models/JangiPlan.js';
 import User from './models/User.js';
 import { ensureInitialAdmin } from './services/bootstrapAdmin.js';
+import { ensureJangiPlans } from './services/jangiPlans.js';
 import { startRenderKeepAlive } from './services/renderKeepAlive.js';
 
 const env = loadEnv();
@@ -27,22 +27,7 @@ await Promise.all([
   User.collection.createIndex({ status: 1 }),
 ]);
 await ensureInitialAdmin();
-await JangiPlan.bulkWrite([
-  {
-    updateOne: {
-      filter: { code: 'FULL' },
-      update: { $set: { code: 'FULL', name: 'Full name', monthlyAmount: 14000, durationMonths: 6, payoutEveryMonths: 3 } },
-      upsert: true,
-    },
-  },
-  {
-    updateOne: {
-      filter: { code: 'HALF' },
-      update: { $set: { code: 'HALF', name: 'Half name', monthlyAmount: 7000, durationMonths: 6, payoutEveryMonths: 6 } },
-      upsert: true,
-    },
-  },
-]);
+await ensureJangiPlans();
 createApp(env).listen(env.PORT, env.HOST, () => {
   console.log(`API listening on http://${env.HOST}:${env.PORT}`);
   if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);

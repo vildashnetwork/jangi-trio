@@ -20,7 +20,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - Contributions: `GET|POST /contributions`, `GET /contributions?cycleId=<id>` for cycle payment history, `POST /contributions/:id/verify`
 - Savings: `/savings/dashboard`, `/savings/transactions`, `/savings/assistance`, `/savings/assistance/:id/review`
 - Ballots: `/ballots`, `/ballots/:id/conduct`, `/ballots/:id/publish`, `/ballots/:id/lock`
-- Payouts: `/payouts`, `/payouts/:id/disburse`
+- Payouts: `/payouts`, `/payouts/:id/confirm-receipt`, `/payouts/:id/disburse`
 - Meetings: `/meetings`, `PATCH /meetings/:id/minutes`
 - Announcements: `/announcements`
 - Notifications: `/notifications`, `/notifications/:id/read`
@@ -29,6 +29,7 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 
 ## Jangi cycles and payout draws
 
+- Full/Half membership plans can be selected during registration even when no cycle exists. The backend provisions missing default plans without replacing admin-edited rates; the selected plan is shown on the member's Home screen. The plan does not reserve a payout position.
 - `GET /jangi/cycles` lists cycles and draw results to approved members, with the admin-selected cycle marked `isCurrent`.
 - `PUT /jangi/cycles/:id/select` sets the member-facing Jangi shown on Home and the Jangi tab (president administrator only); planned and active cycles may be selected.
 - `POST /jangi/cycles` creates a future six-month cycle and automatically adds its creator to the participant roster (president administrator only).

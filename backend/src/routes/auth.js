@@ -12,6 +12,7 @@ import JangiPlan from '../models/JangiPlan.js';
 import GoogleLoginCode from '../models/GoogleLoginCode.js';
 import BootstrapAdmin from '../models/BootstrapAdmin.js';
 import { claimInitialAdmin } from '../services/bootstrapAdmin.js';
+import { ensureJangiPlans } from '../services/jangiPlans.js';
 import { AppError } from '../middleware/errors.js';
 
 const registerSchema = z.object({
@@ -79,6 +80,7 @@ export function createAuthRouter(env, {
   users = User,
   memberships = Membership,
   bootstrapAdmins = BootstrapAdmin,
+  plans = JangiPlan,
 } = {}) {
   const router = Router();
   const emailAuthLimiter = rateLimit({
@@ -303,8 +305,12 @@ export function createAuthRouter(env, {
     user.phone = phone;
     if (picture) user.picture = picture;
     await user.save();
-    const plan = await JangiPlan.findOne({ code: planCode });
-    if (!plan) throw new AppError(400, 'Selected Jangi plan is unavailable');
+    let plan = await plans.findOne({ code: planCode });
+    if (!plan) {
+      await ensureJangiPlans(plans);
+      plan = await plans.findOne({ code: planCode });
+    }
+    if (!plan) throw new AppError(503, 'Jangi plan catalog is unavailable. Try again later.');
     const membership = await memberships.findOneAndUpdate(
       { user: user._id },
       { phone, plan: plan._id, status: 'pending' },

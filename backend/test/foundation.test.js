@@ -6,6 +6,7 @@ import { createApp } from '../src/app.js';
 import { requireAuth, requirePermission } from '../src/middleware/auth.js';
 import JangiPlan from '../src/models/JangiPlan.js';
 import { ensureInitialAdmin } from '../src/services/bootstrapAdmin.js';
+import { DEFAULT_JANGI_PLANS, ensureJangiPlans } from '../src/services/jangiPlans.js';
 
 const secret = 'x'.repeat(32);
 const req = () => ({ headers: { authorization: `Bearer ${jwt.sign({ sub: '1' }, secret)}` } });
@@ -16,6 +17,79 @@ test('health and 404', async () => {
   assert.equal((await fetch(`${url}/api/health`)).status, 200);
   assert.equal((await fetch(`${url}/nope`)).status, 404);
   server.close();
+});
+
+test('membership registration provisions a missing plan without needing a Jangi cycle', async () => {
+  const user = { _id: 'member-id', status: 'pending', save: async () => {} };
+  const savedPlans = new Map();
+  const planModel = {
+    findOne: async ({ code }) => savedPlans.get(code) || null,
+    bulkWrite: async (operations) => {
+      for (const { updateOne } of operations) {
+        const { code } = updateOne.filter;
+        if (!savedPlans.has(code)) {
+          savedPlans.set(code, { ...updateOne.update.$setOnInsert, _id: `plan-${code}` });
+        }
+      }
+    },
+  };
+  let savedMembership;
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+  }, {
+    users: { findOne: async () => user },
+    memberships: {
+      findOneAndUpdate: async (_filter, update) => {
+        savedMembership = update;
+        return { user: user._id, ...update };
+      },
+    },
+    plans: planModel,
+  }).listen(0);
+
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: '65222222222',
+        planCode: 'HALF',
+        registrationToken: jwt.sign({ sub: user._id, type: 'registration' }, secret, { expiresIn: '5m' }),
+      }),
+    });
+    const body = await response.json();
+    assert.equal(response.status, 202);
+    assert.equal(savedMembership.plan, 'plan-HALF');
+    assert.equal(body.membership.status, 'pending');
+    assert.equal(savedPlans.get('HALF').monthlyAmount, 7000);
+    assert.deepEqual(DEFAULT_JANGI_PLANS.map((plan) => plan.code), ['FULL', 'HALF']);
+  } finally {
+    server.close();
+  }
+});
+
+test('default Jangi plan provisioning preserves admin-edited rates', async () => {
+  const plans = new Map([
+    ['FULL', { code: 'FULL', monthlyAmount: 16000 }],
+  ]);
+  const model = {
+    bulkWrite: async (operations) => {
+      for (const { updateOne } of operations) {
+        assert.ok(updateOne.update.$setOnInsert);
+        assert.equal(updateOne.update.$set, undefined);
+        if (!plans.has(updateOne.filter.code)) {
+          plans.set(updateOne.filter.code, updateOne.update.$setOnInsert);
+        }
+      }
+    },
+  };
+
+  await ensureJangiPlans(model);
+
+  assert.equal(plans.get('FULL').monthlyAmount, 16000);
+  assert.equal(plans.get('HALF').monthlyAmount, 7000);
 });
 
 test('Google OAuth start uses the configured callback and signs a short-lived client state', async () => {
