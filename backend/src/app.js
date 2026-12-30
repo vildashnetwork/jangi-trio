@@ -43,7 +43,7 @@ export function createApp(env, dependencies = {}) {
   app.use('/api/payouts', createPayoutRouter(env));
   app.use('/api/gallery', createGalleryRouter(env, dependencies));
   app.use('/api/chat', createChatRouter(env, dependencies));
-  app.use('/api', createOperationsRouter(env));
+  app.use('/api', createOperationsRouter(env, dependencies));
 
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('./models/User.js').then(({ default: User }) => User.findById(id)));
   app.use('/api/admin', createAdminRouter(env));

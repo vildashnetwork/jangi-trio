@@ -11,6 +11,7 @@ import { ensureAdminJangiMemberships, ensureInitialAdmin } from './services/boot
 import { ensureJangiPlans } from './services/jangiPlans.js';
 import { startRenderKeepAlive } from './services/renderKeepAlive.js';
 import { reconcileJangiPaymentSchedule, startJangiPaymentSchedule } from './services/jangiPaymentSchedule.js';
+import { startExpoPushReceiptPolling } from './services/expoPush.js';
 
 const env = loadEnv();
 dns.setServers(['1.1.1.1', '8.8.8.8']);
@@ -39,6 +40,7 @@ try {
   console.error('Initial Jangi payment schedule reconciliation failed:', error);
 }
 startJangiPaymentSchedule();
+startExpoPushReceiptPolling(env);
 const httpServer = createServer(createApp(env));
 const allowedOrigins = env.CORS_ORIGIN.split(',').map((value) => value.trim()).filter(Boolean);
 const io = new SocketServer(httpServer, {

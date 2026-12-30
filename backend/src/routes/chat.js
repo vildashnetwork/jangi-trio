@@ -3,6 +3,8 @@ import { z } from 'zod';
 import ChatMessage from '../models/ChatMessage.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
+import { chatMessageIdSchema } from '../schemas/chat.js';
+import { serializeChatMessage } from '../chat/serialize.js';
 
 const PAGE_SIZE = 50;
 
@@ -29,9 +31,9 @@ export function createChatRouter(env, dependencies = {}) {
   });
 
   router.get('/messages', async (req, res) => {
-    const filter = {};
+    const filter = { hiddenFor: { $ne: req.user._id } };
     if (req.query.before !== undefined) {
-      const parsed = z.string().regex(/^[\da-f]{24}$/i, 'Invalid chat cursor').safeParse(req.query.before);
+      const parsed = chatMessageIdSchema.safeParse(req.query.before);
       if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
       filter._id = { $lt: parsed.data };
     }
@@ -44,7 +46,7 @@ export function createChatRouter(env, dependencies = {}) {
     const hasMore = records.length > PAGE_SIZE;
     const messages = records.slice(0, PAGE_SIZE).reverse();
     res.json({
-      messages,
+      messages: messages.map(serializeChatMessage),
       hasMore,
       nextCursor: hasMore ? String(records[PAGE_SIZE - 1]._id) : null,
     });

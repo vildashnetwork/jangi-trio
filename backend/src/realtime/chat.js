@@ -1,33 +1,38 @@
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
+import { z } from 'zod';
 import ChatMessage from '../models/ChatMessage.js';
-import { chatMessageInputSchema } from '../schemas/chat.js';
+import { serializeChatMessage } from '../chat/serialize.js';
+import {
+  chatMessageIdSchema,
+  chatMessageInputSchema,
+  chatReactionSchema,
+  chatVoteSchema,
+} from '../schemas/chat.js';
+import { notifyChatMembers as sendChatPush } from '../services/expoPush.js';
 
 const ROOM = 'approved-members';
 const MESSAGE_WINDOW_MS = 10_000;
 const MESSAGE_WINDOW_LIMIT = 8;
 
-function publicMessage(record) {
-  const value = typeof record.toObject === 'function' ? record.toObject() : record;
-  const member = value.member && typeof value.member === 'object' ? value.member : {};
-  return {
-    _id: String(value._id),
-    text: value.text,
-    media: value.media || [],
-    createdAt: value.createdAt,
-    member: {
-      id: String(member._id || member.id || value.member),
-      name: member.name || 'Jangi member',
-      picture: member.picture || null,
-    },
-  };
+function isChatAdmin(user) {
+  return user.permissions?.includes('*') || user.roles?.includes('president_admin');
+}
+
+function mapValue(value, key) {
+  return value instanceof Map ? value.get(key) : value?.[key];
 }
 
 export function attachChatRealtime(io, env, dependencies = {}) {
   const namespace = io.of('/chat');
   const chatMessages = dependencies.chatMessages || ChatMessage;
+  const notifyChat = dependencies.notifyChat || ((message, sender, suppressedUserIds) => (
+    sendChatPush({ message, sender, suppressedUserIds, env })
+  ));
   const loadUser = dependencies.loadChatUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   const onlineMembers = new Map();
+  const activeChatSockets = new Map();
 
   namespace.use(async (socket, next) => {
     let payload;
@@ -50,6 +55,8 @@ export function attachChatRealtime(io, env, dependencies = {}) {
       id: String(user._id),
       name: user.name || 'Jangi member',
       picture: user.picture || null,
+      permissions: user.permissions || [],
+      roles: user.roles || [],
     };
     next();
   });
@@ -63,7 +70,23 @@ export function attachChatRealtime(io, env, dependencies = {}) {
     }
     presence.socketIds.add(socket.id);
     socket.join(ROOM);
+    socket.join(`member:${user.id}`);
     namespace.to(ROOM).emit('chat:presence', [...onlineMembers.values()].map(({ member }) => member));
+
+    socket.on('chat:activity', (value) => {
+      if (typeof value?.active !== 'boolean') return;
+      socket.data.chatActive = value.active;
+      let activeSockets = activeChatSockets.get(user.id);
+      if (!activeSockets && value.active) {
+        activeSockets = new Set();
+        activeChatSockets.set(user.id, activeSockets);
+      }
+      if (value.active) activeSockets?.add(socket.id);
+      else {
+        activeSockets?.delete(socket.id);
+        if (activeSockets?.size === 0) activeChatSockets.delete(user.id);
+      }
+    });
 
     socket.on('chat:typing', (value) => {
       if (typeof value?.typing !== 'boolean') return;
@@ -96,16 +119,179 @@ export function attachChatRealtime(io, env, dependencies = {}) {
       }
 
       try {
-        const record = await chatMessages.create({ ...parsed.data, member: user.id });
+        const { replyToId, poll: pollInput, ...messageInput } = parsed.data;
+        let replyTo;
+        if (replyToId) {
+          const quoted = await chatMessages.findOne({
+            _id: replyToId,
+            deletedAt: null,
+            hiddenFor: { $ne: user.id },
+          }).populate('member', 'name');
+          if (!quoted) {
+            ack({ ok: false, error: 'That message is no longer available to reply to.' });
+            return;
+          }
+          const quotedMember = quoted.member && typeof quoted.member === 'object' ? quoted.member : {};
+          replyTo = {
+            messageId: quoted._id,
+            memberName: quotedMember.name || 'Jangi member',
+            text: quoted.text || '',
+            hasMedia: Boolean(quoted.media?.length),
+          };
+        }
+        const poll = pollInput ? {
+          ...pollInput,
+          options: pollInput.options.map((text) => ({ id: randomUUID(), text })),
+          votes: new Map(),
+        } : undefined;
+        const record = await chatMessages.create({
+          ...messageInput,
+          poll,
+          replyTo,
+          member: user.id,
+          readBy: [user.id],
+        });
         await record.populate('member', 'name picture');
-        const message = publicMessage(record);
+        const message = serializeChatMessage(record);
         namespace.to(ROOM).emit('chat:message:new', message);
         ack({ ok: true, message });
+        notifyChat(message, user, [...activeChatSockets.keys()])
+          .catch((error) => console.error('Unable to queue group chat push notifications:', error));
       } catch (error) {
         console.error('Unable to save group chat message:', error);
         ack({ ok: false, error: 'Your message could not be sent. Please try again.' });
       }
     });
+
+    const runAction = (event, operation, fallbackMessage) => {
+      socket.on(event, async (payload, acknowledge) => {
+        const ack = typeof acknowledge === 'function' ? acknowledge : () => {};
+        try {
+          ack(await operation(payload));
+        } catch (error) {
+          console.error(`Group chat ${event} failed:`, error);
+          ack({ ok: false, error: fallbackMessage });
+        }
+      });
+    };
+
+    runAction('chat:delete-for-me', async (payload) => {
+      const parsed = chatMessageIdSchema.safeParse(payload?.messageId);
+      if (!parsed.success) return { ok: false, error: 'Invalid message ID.' };
+      const result = await chatMessages.updateOne(
+        { _id: parsed.data, hiddenFor: { $ne: user.id } },
+        { $addToSet: { hiddenFor: user.id } },
+      );
+      if (!result.matchedCount) return { ok: false, error: 'Message not found.' };
+      socket.to(`member:${user.id}`).emit('chat:message:hidden', { messageId: parsed.data });
+      return { ok: true, messageId: parsed.data };
+    }, 'The message could not be hidden.');
+
+    runAction('chat:delete-for-everyone', async (payload) => {
+      const parsed = chatMessageIdSchema.safeParse(payload?.messageId);
+      if (!parsed.success) return { ok: false, error: 'Invalid message ID.' };
+      const record = await chatMessages.findById(parsed.data);
+      if (!record || record.deletedAt) return { ok: false, error: 'Message not found.' };
+      const authorId = String(record.member?._id || record.member);
+      if (authorId !== user.id && !isChatAdmin(user)) return { ok: false, error: 'Only the sender or a Jangi administrator can delete this for everyone.' };
+      record.text = '';
+      record.media = [];
+      record.poll = undefined;
+      record.replyTo = undefined;
+      record.reactions = new Map();
+      record.deletedAt = new Date();
+      record.deletedBy = user.id;
+      await record.save();
+      await record.populate('member', 'name picture');
+      const message = serializeChatMessage(record);
+      namespace.to(ROOM).emit('chat:message:update', message);
+      return { ok: true, message };
+    }, 'The message could not be deleted for everyone.');
+
+    runAction('chat:reaction', async (payload) => {
+      const parsed = chatReactionSchema.safeParse(payload);
+      if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
+      const record = await chatMessages.findOne({
+        _id: parsed.data.messageId,
+        deletedAt: null,
+        hiddenFor: { $ne: user.id },
+      });
+      if (!record) return { ok: false, error: 'Message not found.' };
+      const currentEmoji = mapValue(record.reactions, user.id);
+      const path = `reactions.${user.id}`;
+      const update = currentEmoji === parsed.data.emoji
+        ? { $unset: { [path]: '' } }
+        : { $set: { [path]: parsed.data.emoji } };
+      const updated = await chatMessages.findOneAndUpdate(
+        { _id: parsed.data.messageId, deletedAt: null, hiddenFor: { $ne: user.id } },
+        update,
+        { new: true },
+      ).populate('member', 'name picture');
+      if (!updated) return { ok: false, error: 'Message not found.' };
+      const message = serializeChatMessage(updated);
+      namespace.to(ROOM).emit('chat:message:update', message);
+      return { ok: true, message };
+    }, 'Your reaction could not be saved.');
+
+    runAction('chat:poll:vote', async (payload) => {
+      const parsed = chatVoteSchema.safeParse(payload);
+      if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
+      const record = await chatMessages.findOne({
+        _id: parsed.data.messageId,
+        type: 'poll',
+        deletedAt: null,
+        hiddenFor: { $ne: user.id },
+      });
+      if (!record?.poll) return { ok: false, error: 'Poll not found.' };
+      if (record.poll.closedAt) return { ok: false, error: 'This poll is closed.' };
+      const optionIds = record.poll.options.map((option) => option.id);
+      if (parsed.data.optionIds.some((id) => !optionIds.includes(id))) return { ok: false, error: 'Choose a valid poll option.' };
+      if (!record.poll.allowMultiple && parsed.data.optionIds.length !== 1) return { ok: false, error: 'Choose one option for this poll.' };
+      const updated = await chatMessages.findOneAndUpdate({
+        _id: parsed.data.messageId,
+        type: 'poll',
+        deletedAt: null,
+        'poll.closedAt': null,
+        hiddenFor: { $ne: user.id },
+      }, {
+        $set: { [`poll.votes.${user.id}`]: parsed.data.optionIds },
+      }, { new: true }).populate('member', 'name picture');
+      if (!updated) return { ok: false, error: 'This poll is closed.' };
+      const message = serializeChatMessage(updated);
+      namespace.to(ROOM).emit('chat:message:update', message);
+      return { ok: true, message };
+    }, 'Your poll vote could not be saved.');
+
+    runAction('chat:poll:close', async (payload) => {
+      const parsed = chatMessageIdSchema.safeParse(payload?.messageId);
+      if (!parsed.success) return { ok: false, error: 'Invalid poll ID.' };
+      const updated = await chatMessages.findOneAndUpdate({
+        _id: parsed.data,
+        type: 'poll',
+        member: user.id,
+        'poll.closedAt': null,
+        deletedAt: null,
+      }, { $set: { 'poll.closedAt': new Date() } }, { new: true }).populate('member', 'name picture');
+      if (!updated) return { ok: false, error: 'Only the poll creator can close an open poll.' };
+      const message = serializeChatMessage(updated);
+      namespace.to(ROOM).emit('chat:message:update', message);
+      return { ok: true, message };
+    }, 'The poll could not be closed.');
+
+    runAction('chat:read', async (payload) => {
+      const parsed = z.array(chatMessageIdSchema).max(50).safeParse(payload?.messageIds);
+      if (!parsed.success) return { ok: false, error: 'Invalid read receipt.' };
+      const messageIds = [...new Set(parsed.data)];
+      if (!messageIds.length) return { ok: true };
+      await chatMessages.updateMany({
+        _id: { $in: messageIds },
+        member: { $ne: user.id },
+        deletedAt: null,
+        hiddenFor: { $ne: user.id },
+      }, { $addToSet: { readBy: user.id } });
+      namespace.to(ROOM).emit('chat:read:update', { memberId: user.id, messageIds });
+      return { ok: true };
+    }, 'Read receipts could not be updated.');
 
     socket.on('disconnect', () => {
       if (socket.data.isChatTyping) {
@@ -114,6 +300,9 @@ export function attachChatRealtime(io, env, dependencies = {}) {
       const current = onlineMembers.get(user.id);
       current?.socketIds.delete(socket.id);
       if (current && current.socketIds.size === 0) onlineMembers.delete(user.id);
+      const activeSockets = activeChatSockets.get(user.id);
+      activeSockets?.delete(socket.id);
+      if (activeSockets?.size === 0) activeChatSockets.delete(user.id);
       namespace.to(ROOM).emit('chat:presence', [...onlineMembers.values()].map(({ member }) => member));
     });
   });

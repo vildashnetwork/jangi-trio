@@ -110,6 +110,7 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
   const io = new SocketServer(httpServer);
   attachChatRealtime(io, env, {
     loadChatUser: async (id) => users.get(id),
+    notifyChat: async () => {},
     chatMessages: {
       async create(input) {
         const member = users.get(input.member);
