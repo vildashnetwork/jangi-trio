@@ -5,6 +5,30 @@ import { createApp } from '../src/app.js';
 
 const secret = 'meeting-minutes-test-secret-012345';
 
+test('minutes transcription reports when Groq is not configured', async () => {
+  const user = { _id: 'member-a', status: 'approved', roles: [], permissions: [] };
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+  }, {
+    loadMinutesUser: async (id) => id === user._id ? user : null,
+  }).listen(0);
+  const token = jwt.sign({ sub: user._id, type: 'access', ver: 0 }, secret, { expiresIn: '15m' });
+
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/minutes/transcribe`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'Groq is not configured on the backend' });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('minutes stay private and Groq dictation, refinement, and summaries use the expected flow', async () => {
   const users = new Map([
     ['member-a', { _id: 'member-a', status: 'approved', roles: [], permissions: [] }],
