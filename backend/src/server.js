@@ -43,7 +43,11 @@ try {
 startJangiPaymentSchedule();
 const chatCallSessions = createChatCallSessions();
 startExpoPushReceiptPolling(env);
-const httpServer = createServer();
+let broadcastChatAppearance = () => {};
+const httpServer = createServer(createApp(env, {
+  chatCallSessions,
+  broadcastChatAppearance: (appearance) => broadcastChatAppearance(appearance),
+}));
 const allowedOrigins = env.CORS_ORIGIN.split(',').map((value) => value.trim()).filter(Boolean);
 const io = new SocketServer(httpServer, {
   cors: {
@@ -54,10 +58,7 @@ const io = new SocketServer(httpServer, {
   },
 });
 const chatNamespace = attachChatRealtime(io, env, { chatCallSessions });
-httpServer.on('request', createApp(env, {
-  chatCallSessions,
-  broadcastChatAppearance: (appearance) => chatNamespace.to('approved-members').emit('chat:appearance:update', appearance),
-}));
+broadcastChatAppearance = (appearance) => chatNamespace.to('approved-members').emit('chat:appearance:update', appearance);
 httpServer.listen(env.PORT, env.HOST, () => {
   console.log(`API listening on http://${env.HOST}:${env.PORT}`);
   if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);

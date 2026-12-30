@@ -305,6 +305,59 @@ test('Jangi chat summaries only expose contribution, payout, and savings data to
   }
 });
 
+test('only Jangi administrators can change the shared chat appearance', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const adminId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  let savedAppearance = { preset: 'classic', backgroundImage: null };
+  let broadcastAppearance = null;
+  const server = createApp(env, {
+    loadChatUser: async (id) => ({
+      _id: id,
+      status: 'approved',
+      roles: id === adminId ? ['president_admin'] : ['ordinary_member'],
+      permissions: id === adminId ? ['*'] : [],
+    }),
+    loadChatAppearance: async () => savedAppearance,
+    saveChatAppearance: async (appearance) => {
+      savedAppearance = appearance;
+      return appearance;
+    },
+    broadcastChatAppearance: (appearance) => { broadcastAppearance = appearance; },
+  }).listen(0);
+
+  try {
+    const url = `http://localhost:${server.address().port}/api/chat/appearance`;
+    const ordinaryResponse = await fetch(url, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${tokenFor(memberId)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset: 'violet', backgroundImage: null }),
+    });
+    assert.equal(ordinaryResponse.status, 403);
+
+    const adminResponse = await fetch(url, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${tokenFor(adminId)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset: 'lagoon',
+        backgroundImage: 'https://res.cloudinary.com/demo/image/upload/chat-wallpaper.jpg',
+      }),
+    });
+    const appearance = await adminResponse.json();
+    assert.equal(adminResponse.status, 200);
+    assert.deepEqual(appearance, savedAppearance);
+    assert.deepEqual(broadcastAppearance, appearance);
+
+    const invalidImageResponse = await fetch(url, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${tokenFor(adminId)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset: 'classic', backgroundImage: 'https://example.com/image.jpg' }),
+    });
+    assert.equal(invalidImageResponse.status, 400);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
 test('chat media endpoint pages visible media with sender and message date', async () => {
   const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
   const entries = Array.from({ length: 52 }, (_, index) => ({
