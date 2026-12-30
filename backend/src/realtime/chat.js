@@ -10,14 +10,11 @@ import {
   chatVoteSchema,
 } from '../schemas/chat.js';
 import { notifyChatMembers as sendChatPush } from '../services/expoPush.js';
+import { isChatAdmin } from '../services/chatAccess.js';
 
 const ROOM = 'approved-members';
 const MESSAGE_WINDOW_MS = 10_000;
 const MESSAGE_WINDOW_LIMIT = 8;
-
-function isChatAdmin(user) {
-  return user.permissions?.includes('*') || user.roles?.includes('president_admin');
-}
 
 function mapValue(value, key) {
   return value instanceof Map ? value.get(key) : value?.[key];

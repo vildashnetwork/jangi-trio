@@ -225,9 +225,10 @@ test('chat history is paged newest-first by cursor and returned chronologically'
 
 test('chat member directory exposes approved members without private account data', async () => {
   const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const lastSeenAt = new Date('2025-02-01T10:00:00.000Z');
   const server = createApp(env, {
     loadChatUser: async (id) => ({ _id: id, status: 'approved' }),
-    loadChatMembers: async () => [{ _id: memberId, name: 'Ada', picture: 'https://example.com/ada.jpg', email: 'ada@example.com' }],
+    loadChatMembers: async () => [{ _id: memberId, name: 'Ada', picture: 'https://example.com/ada.jpg', email: 'ada@example.com', lastSeenAt }],
   }).listen(0);
 
   try {
@@ -236,7 +237,69 @@ test('chat member directory exposes approved members without private account dat
     });
     const body = await response.json();
     assert.equal(response.status, 200);
-    assert.deepEqual(body.members, [{ id: memberId, name: 'Ada', picture: 'https://example.com/ada.jpg' }]);
+    assert.deepEqual(body.members, [{
+      id: memberId,
+      name: 'Ada',
+      picture: 'https://example.com/ada.jpg',
+      lastSeenAt: lastSeenAt.toISOString(),
+    }]);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test('Jangi chat summaries only expose contribution, payout, and savings data to authorized viewers', async () => {
+  const viewerId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const financeId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const memberId = 'cccccccccccccccccccccccc';
+  const cycleId = 'dddddddddddddddddddddddd';
+  const cycle = {
+    _id: cycleId,
+    name: 'Jangi Cycle 4',
+    status: 'active',
+    startDate: new Date('2025-01-01T00:00:00.000Z'),
+    endDate: new Date('2025-12-31T00:00:00.000Z'),
+    durationMonths: 12,
+    participants: [memberId],
+    drawResults: [{ member: memberId, position: 2, drawnAt: new Date('2025-01-03T00:00:00.000Z'), finalized: true }],
+  };
+  const server = createApp(env, {
+    loadChatUser: async (id) => ({
+      _id: id,
+      status: 'approved',
+      permissions: id === financeId ? ['payments:verify', 'payouts:manage', 'savings:manage'] : [],
+    }),
+    loadChatSummaryMember: async (id) => id === memberId ? { _id: memberId, name: 'Bea', picture: null } : null,
+    loadSelectedJangiCycle: async () => cycle,
+    loadChatCycleContributions: async () => [{
+      month: new Date('2025-02-01T00:00:00.000Z'),
+      expectedAmount: 10000,
+      amountPaid: 9000,
+      status: 'submitted',
+      paymentReference: 'must-not-leak',
+    }],
+    loadChatCyclePayouts: async () => [{ position: 2, amount: 120000, status: 'scheduled' }],
+    loadChatSavingsBalance: async () => 45000,
+  }).listen(0);
+
+  try {
+    const url = `http://localhost:${server.address().port}/api/chat/members/${memberId}/jangi-summary`;
+    const privateResponse = await fetch(url, { headers: { Authorization: `Bearer ${tokenFor(viewerId)}` } });
+    const privateSummary = await privateResponse.json();
+    assert.equal(privateResponse.status, 200);
+    assert.equal(privateSummary.draw.position, 2);
+    assert.equal(privateSummary.contributions, null);
+    assert.equal(privateSummary.payouts, null);
+    assert.equal(privateSummary.savings, null);
+    assert.deepEqual(privateSummary.visibility, { contributions: false, payouts: false, savings: false });
+
+    const authorizedResponse = await fetch(url, { headers: { Authorization: `Bearer ${tokenFor(financeId)}` } });
+    const authorizedSummary = await authorizedResponse.json();
+    assert.equal(authorizedResponse.status, 200);
+    assert.equal(authorizedSummary.contributions[0].amountPaid, 9000);
+    assert.equal(Object.hasOwn(authorizedSummary.contributions[0], 'paymentReference'), false);
+    assert.equal(authorizedSummary.payouts[0].position, 2);
+    assert.deepEqual(authorizedSummary.savings, { balance: 45000 });
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
@@ -424,6 +487,7 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     LIVEKIT_API_SECRET: 's'.repeat(32),
   }, {
     loadChatUser: async (id) => users.get(id),
+    updateChatLastSeen: async () => {},
     notifyChat: async () => {},
     chatMessages: fakeChatMessages,
     chatCallSessions,
@@ -549,6 +613,12 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     });
     assert.equal(forbiddenDeletion.ok, false);
     assert.match(forbiddenDeletion.error, /sender or a Jangi administrator/);
+
+    const lastSeenUpdate = eventOnce(ada, 'chat:last-seen:update');
+    bea.disconnect();
+    const disconnectedMember = await lastSeenUpdate;
+    assert.equal(disconnectedMember.memberId, 'bbbbbbbbbbbbbbbbbbbbbbbb');
+    assert.ok(Date.parse(disconnectedMember.lastSeenAt));
   } finally {
     clients.forEach((client) => client.disconnect());
     await new Promise((resolve) => io.close(resolve));

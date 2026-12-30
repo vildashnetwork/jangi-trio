@@ -13,8 +13,22 @@ import { serializeChatMessage } from '../chat/serialize.js';
 import { getLinkPreview, LinkPreviewError } from '../chat/linkPreview.js';
 import { createLiveKitParticipantToken } from '../chat/livekitToken.js';
 import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
+import { isChatAdmin } from '../services/chatAccess.js';
 
 const PAGE_SIZE = 50;
+const DEFAULT_CHAT_APPEARANCE = { preset: 'classic', backgroundImage: null };
+const chatAppearanceSchema = z.object({
+  preset: z.enum(['classic', 'lagoon', 'violet', 'sunset']),
+  backgroundImage: z.string().url().max(2048).nullable().refine((value) => {
+    if (value === null) return true;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && url.hostname === 'res.cloudinary.com';
+    } catch {
+      return false;
+    }
+  }, 'Chat backgrounds must be hosted on Cloudinary'),
+}).strict();
 const linkPreviewInputSchema = z.object({
   url: z.string().url().max(2048),
 }).strict();
@@ -55,7 +69,32 @@ export function createChatRouter(env, dependencies = {}) {
     const account = await SavingsAccount.findOne({ member: memberId, type: 'individual' }).select('balance').lean();
     return account?.balance || 0;
   });
+  const loadAppearance = dependencies.loadChatAppearance || (async () => {
+    const setting = await AppSettings.findOne({ key: 'chatAppearance' }).lean();
+    return setting?.value || DEFAULT_CHAT_APPEARANCE;
+  });
+  const saveAppearance = dependencies.saveChatAppearance || (async (value, memberId) => {
+    const setting = await AppSettings.findOneAndUpdate(
+      { key: 'chatAppearance' },
+      { value, updatedBy: memberId },
+      { new: true, upsert: true },
+    ).lean();
+    return setting.value;
+  });
   router.use(requireAuth(env.JWT_ACCESS_SECRET, loadUser));
+
+  router.get('/appearance', async (_req, res) => {
+    res.json(await loadAppearance());
+  });
+
+  router.put('/appearance', async (req, res) => {
+    if (!isChatAdmin(req.user)) throw new AppError(403, 'Only a Jangi administrator can change the group chat appearance');
+    const parsed = chatAppearanceSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    const appearance = await saveAppearance(parsed.data, req.user._id);
+    dependencies.broadcastChatAppearance?.(appearance);
+    res.json(appearance);
+  });
 
   router.get('/members', async (_req, res) => {
     const members = await loadMembers();
