@@ -179,3 +179,81 @@ test('members can edit and delete only their own gallery albums', async () => {
     server.close();
   }
 });
+
+test('only admins curate public banners and signed-out responses include curated media only', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const adminId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const postId = '0123456789abcdef01234567';
+  const post = {
+    _id: postId,
+    isPublicBanner: false,
+    media: [{ mediaUrl: 'https://res.cloudinary.com/demo/image/upload/banner.jpg', mediaType: 'image' }],
+    mediaUrl: 'https://res.cloudinary.com/demo/image/upload/banner.jpg',
+    mediaType: 'image',
+    caption: 'Jangi community day',
+    email: 'private@example.com',
+    member: memberId,
+    createdAt: new Date('2025-01-01T00:00:00.000Z'),
+    save: async () => {},
+  };
+  const galleryPosts = {
+    find(filter) {
+      assert.deepEqual(filter, { isPublicBanner: true });
+      return {
+        select() { return this; },
+        sort() { return this; },
+        limit() { return this; },
+        lean: async () => post.isPublicBanner ? [post] : [],
+      };
+    },
+    findById: async (id) => id === postId ? post : null,
+  };
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+  }, {
+    galleryPosts,
+    loadGalleryUser: async (id) => ({
+      _id: id,
+      status: 'approved',
+      roles: id === adminId ? ['president_admin'] : ['ordinary_member'],
+      permissions: id === adminId ? ['*'] : [],
+    }),
+  }).listen(0);
+
+  try {
+    const root = `http://localhost:${server.address().port}/api/gallery`;
+    const publicResponse = await fetch(`${root}/public-banners`);
+    assert.equal(publicResponse.status, 200);
+    assert.deepEqual((await publicResponse.json()).posts, []);
+
+    const memberResponse = await fetch(`${root}/${postId}/public-banner`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${jwt.sign({ sub: memberId, type: 'access' }, secret)}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ isPublicBanner: true }),
+    });
+    assert.equal(memberResponse.status, 403);
+
+    const adminResponse = await fetch(`${root}/${postId}/public-banner`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${jwt.sign({ sub: adminId, type: 'access' }, secret)}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ isPublicBanner: true }),
+    });
+    assert.equal(adminResponse.status, 200);
+
+    const curatedResponse = await fetch(`${root}/public-banners`);
+    const curated = await curatedResponse.json();
+    assert.equal(curated.posts.length, 1);
+    assert.deepEqual(curated.posts[0].member, { name: 'Jangi community' });
+    assert.equal(Object.hasOwn(curated.posts[0], 'email'), false);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});

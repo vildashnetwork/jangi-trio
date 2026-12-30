@@ -88,7 +88,16 @@ export function createGalleryRouter(env, dependencies = {}) {
       .limit(12)
       .lean();
     res.json({
-      posts: posts.map((post) => ({ ...post, member: { name: 'Jangi community' } })),
+      posts: posts.map((post) => ({
+        _id: String(post._id),
+        media: post.media,
+        mediaUrl: post.mediaUrl,
+        mediaType: post.mediaType,
+        thumbnailUrl: post.thumbnailUrl,
+        caption: post.caption,
+        createdAt: post.createdAt,
+        member: { name: 'Jangi community' },
+      })),
     });
   });
 
