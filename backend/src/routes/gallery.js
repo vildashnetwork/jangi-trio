@@ -3,6 +3,7 @@ import { z } from 'zod';
 import GalleryPost from '../models/GalleryPost.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
+import { isChatAdmin } from '../services/chatAccess.js';
 
 const cloudinaryUrl = z.string().url().refine((value) => {
   try {
@@ -79,6 +80,18 @@ export function createGalleryRouter(env, dependencies = {}) {
   const loadUser = dependencies.loadGalleryUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   const auth = requireAuth(env.JWT_ACCESS_SECRET, loadUser);
+
+  router.get('/public-banners', async (_req, res) => {
+    const posts = await galleryPosts.find({ isPublicBanner: true })
+      .select('media mediaUrl mediaType thumbnailUrl caption createdAt')
+      .sort({ updatedAt: -1 })
+      .limit(12)
+      .lean();
+    res.json({
+      posts: posts.map((post) => ({ ...post, member: { name: 'Jangi community' } })),
+    });
+  });
+
   router.use(auth);
 
   router.get('/', async (req, res) => {
@@ -108,6 +121,19 @@ export function createGalleryRouter(env, dependencies = {}) {
     const post = await galleryPosts.create({ ...parsed.data, member: req.user._id });
     await post.populate('member', 'name picture');
     res.status(201).json(post);
+  });
+
+  router.patch('/:id/public-banner', async (req, res) => {
+    if (!isChatAdmin(req.user)) throw new AppError(403, 'Only a Jangi administrator can curate public banner media');
+    const parsedId = z.string().regex(/^[\da-f]{24}$/i, 'Invalid gallery post ID').safeParse(req.params.id);
+    if (!parsedId.success) throw new AppError(400, parsedId.error.issues[0].message);
+    const parsed = z.object({ isPublicBanner: z.boolean() }).strict().safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    const post = await galleryPosts.findById(parsedId.data);
+    if (!post) throw new AppError(404, 'Gallery post not found');
+    post.isPublicBanner = parsed.data.isPublicBanner;
+    await post.save();
+    res.json({ id: String(post._id), isPublicBanner: post.isPublicBanner });
   });
 
   router.patch('/:id', async (req, res) => {

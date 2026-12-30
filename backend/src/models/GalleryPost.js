@@ -15,6 +15,7 @@ const schema = new mongoose.Schema({
   audioUrl: String,
   audioTitle: { type: String, maxlength: 120 },
   caption: { type: String, trim: true, maxlength: 500, default: '' },
+  isPublicBanner: { type: Boolean, default: false },
 }, { timestamps: true });
 
 export default mongoose.model('GalleryPost', schema);
