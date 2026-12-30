@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import jwt from 'jsonwebtoken';
+import { createApp } from '../src/app.js';
+
+const secret = 'meeting-minutes-test-secret-012345';
+
+test('minutes stay private and Groq dictation, refinement, and summaries use the expected flow', async () => {
+  const users = new Map([
+    ['member-a', { _id: 'member-a', status: 'approved', roles: [], permissions: [] }],
+    ['member-b', { _id: 'member-b', status: 'approved', roles: [], permissions: [] }],
+    ['admin-a', { _id: 'admin-a', status: 'approved', roles: ['president_admin'], permissions: ['*'] }],
+  ]);
+  const records = new Map();
+  const groqRequests = [];
+  let nextId = 1;
+
+  class FakeMeetingMinute {
+    constructor(values) {
+      Object.assign(this, {
+        _id: String(nextId++).padStart(24, '0'),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        summary: '',
+      }, values);
+    }
+
+    async save() {
+      this.updatedAt = new Date();
+      records.set(this._id, this);
+      return this;
+    }
+
+    static find(filter) {
+      const found = [...records.values()].filter((record) => !filter.author || String(record.author) === String(filter.author));
+      return {
+        sort() { return this; },
+        limit: async (count) => found.slice(0, count),
+      };
+    }
+
+    static async findById(id) {
+      return records.get(String(id)) || null;
+    }
+  }
+
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+    GROQ_API_KEY: 'test-groq-key',
+    GROQ_TRANSCRIPTION_MODEL: 'whisper-large-v3-turbo',
+    GROQ_TEXT_MODEL: 'llama-3.3-70b-versatile',
+  }, {
+    minutes: FakeMeetingMinute,
+    loadMinutesUser: async (id) => users.get(String(id)) || null,
+    groqFetch: async (url, options) => {
+      groqRequests.push({ url, options });
+      if (url.endsWith('/audio/transcriptions')) {
+        return { ok: true, json: async () => ({ text: 'The treasurer will call the members tomorrow.' }) };
+      }
+      const request = JSON.parse(options.body);
+      const isSummary = request.messages[0].content.includes('Summarize private meeting minutes');
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: isSummary ? 'The treasurer will call members tomorrow.' : '## Action Items\\n- Treasurer: call the members tomorrow.' } }],
+        }),
+      };
+    },
+  }).listen(0);
+  const baseUrl = `http://localhost:${server.address().port}/api/minutes`;
+  const tokenFor = (id) => jwt.sign({ sub: id, type: 'access', ver: 0 }, secret, { expiresIn: '15m' });
+  const request = (path, userId, options = {}) => fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${tokenFor(userId)}`,
+      ...(options.headers || {}),
+    },
+  });
+
+  try {
+    const savedResponse = await request('', 'member-a', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Monthly meeting', content: 'Agenda and decisions.' }),
+    });
+    assert.equal(savedResponse.status, 201);
+    const saved = await savedResponse.json();
+
+    const privateList = await request('', 'member-b');
+    assert.deepEqual(await privateList.json(), []);
+    assert.equal((await request(`/${saved._id}`, 'member-b')).status, 404);
+    assert.equal((await request(`/${saved._id}`, 'admin-a')).status, 200);
+
+    const audio = new FormData();
+    audio.append('audio', new Blob(['mock audio data'], { type: 'audio/mp4' }), 'dictation.m4a');
+    const transcriptionResponse = await request('/transcribe', 'member-a', { method: 'POST', body: audio });
+    assert.equal(transcriptionResponse.status, 200);
+    const transcription = await transcriptionResponse.json();
+    assert.equal(transcription.transcript, 'The treasurer will call the members tomorrow.');
+    assert.match(transcription.refinedText, /Action Items/);
+    assert.equal(groqRequests.length, 2);
+    assert.equal(groqRequests[0].url, 'https://api.groq.com/openai/v1/audio/transcriptions');
+    assert.equal(groqRequests[1].url, 'https://api.groq.com/openai/v1/chat/completions');
+
+    const summaryResponse = await request(`/${saved._id}/summary`, 'member-a', { method: 'POST' });
+    assert.equal(summaryResponse.status, 200);
+    assert.match((await summaryResponse.json()).summary, /treasurer/);
+    const groqRequestCount = groqRequests.length;
+    const cachedSummary = await request(`/${saved._id}/summary`, 'member-a', { method: 'POST' });
+    assert.equal(cachedSummary.status, 200);
+    assert.equal(groqRequests.length, groqRequestCount);
+
+    const updateResponse = await request(`/${saved._id}`, 'member-a', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'Updated final minutes.' }),
+    });
+    assert.equal(updateResponse.status, 200);
+    assert.equal((await updateResponse.json()).summary, '');
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

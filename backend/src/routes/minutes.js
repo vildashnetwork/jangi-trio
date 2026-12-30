@@ -33,7 +33,8 @@ const refineInstructions = [
 
 const isMinutesAdmin = (user) => (user.permissions || []).includes('*')
   || (user.permissions || []).includes('minutes:manage')
-  || (user.roles || []).includes('president_admin');
+  || (user.roles || []).includes('president_admin')
+  || (user.roles || []).includes('custodian_admin');
 
 const ownsMinute = (minute, user) => String(minute.author) === String(user._id);
 
@@ -45,6 +46,13 @@ function validateId(value) {
 
 function groqConfigured(env) {
   if (!env.GROQ_API_KEY) throw new AppError(503, 'Groq is not configured on the backend');
+}
+
+function requireGroq(env) {
+  return (_req, _res, next) => {
+    groqConfigured(env);
+    next();
+  };
 }
 
 async function requestChatCompletion(fetchImpl, env, messages, maxCompletionTokens) {
@@ -92,6 +100,7 @@ export function createMinutesRouter(env, dependencies = {}) {
   const loadUser = dependencies.loadMinutesUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   const auth = requireAuth(env.JWT_ACCESS_SECRET, loadUser);
+  const groqReady = requireGroq(env);
   const groqLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 12,
@@ -124,8 +133,7 @@ export function createMinutesRouter(env, dependencies = {}) {
     res.status(201).json(record);
   });
 
-  router.post('/transcribe', groqLimiter, makeUploadMiddleware(upload), async (req, res) => {
-    groqConfigured(env);
+  router.post('/transcribe', groqLimiter, groqReady, makeUploadMiddleware(upload), async (req, res) => {
     if (!req.file) throw new AppError(400, 'Record or select an audio dictation first');
 
     const form = new FormData();
@@ -197,16 +205,6 @@ export function createMinutesRouter(env, dependencies = {}) {
     if (parsed.data.content !== undefined) record.summary = '';
     await record.save();
     res.json(record);
-  });
-
-  router.delete('/:id', async (req, res) => {
-    const id = validateId(req.params.id);
-    const record = await minutes.findById(id);
-    if (!record || (!isMinutesAdmin(req.user) && !ownsMinute(record, req.user))) {
-      throw new AppError(404, 'Minutes not found');
-    }
-    await record.deleteOne();
-    res.status(204).end();
   });
 
   return router;
