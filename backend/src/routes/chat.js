@@ -1,12 +1,18 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import ChatMessage from '../models/ChatMessage.js';
+import Contribution from '../models/Contribution.js';
+import JangiCycle from '../models/JangiCycle.js';
+import Payout from '../models/Payout.js';
+import SavingsAccount from '../models/SavingsAccount.js';
+import AppSettings from '../models/AppSettings.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { chatMessageIdSchema } from '../schemas/chat.js';
 import { serializeChatMessage } from '../chat/serialize.js';
 import { getLinkPreview, LinkPreviewError } from '../chat/linkPreview.js';
 import { createLiveKitParticipantToken } from '../chat/livekitToken.js';
+import { getCurrentJangiCycle } from '../services/currentJangiCycle.js';
 
 const PAGE_SIZE = 50;
 const linkPreviewInputSchema = z.object({
@@ -23,7 +29,31 @@ export function createChatRouter(env, dependencies = {}) {
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   const loadMembers = dependencies.loadChatMembers || (async () => {
     const { default: User } = await import('../models/User.js');
-    return User.find({ status: 'approved' }).select('name picture').sort({ name: 1 }).lean();
+    return User.find({ status: 'approved' }).select('name picture lastSeenAt').sort({ name: 1 }).lean();
+  });
+  const loadSummaryMember = dependencies.loadChatSummaryMember || (async (id) => {
+    const { default: User } = await import('../models/User.js');
+    return User.findOne({ _id: id, status: 'approved' }).select('name picture').lean();
+  });
+  const loadSelectedCycle = dependencies.loadSelectedJangiCycle || (() => getCurrentJangiCycle({
+    settings: AppSettings,
+    cycles: JangiCycle,
+  }));
+  const loadCycleContributions = dependencies.loadChatCycleContributions || ((memberId, cycleId) => (
+    Contribution.find({ member: memberId, cycle: cycleId })
+      .select('month expectedAmount amountPaid lateFeeAmount lateFeePaid status dueDate paymentDate')
+      .sort({ month: 1 })
+      .lean()
+  ));
+  const loadCyclePayouts = dependencies.loadChatCyclePayouts || ((memberId, cycleId) => (
+    Payout.find({ member: memberId, cycle: cycleId })
+      .select('position amount status scheduledDate recipientConfirmedAt disbursedAt')
+      .sort({ position: 1 })
+      .lean()
+  ));
+  const loadSavingsBalance = dependencies.loadChatSavingsBalance || (async (memberId) => {
+    const account = await SavingsAccount.findOne({ member: memberId, type: 'individual' }).select('balance').lean();
+    return account?.balance || 0;
   });
   router.use(requireAuth(env.JWT_ACCESS_SECRET, loadUser));
 
@@ -34,7 +64,82 @@ export function createChatRouter(env, dependencies = {}) {
         id: String(member._id || member.id),
         name: member.name || 'Jangi member',
         picture: member.picture || null,
+        lastSeenAt: member.lastSeenAt ? new Date(member.lastSeenAt).toISOString() : null,
       })),
+    });
+  });
+
+  router.get('/members/:memberId/jangi-summary', async (req, res) => {
+    const parsedId = z.string().regex(/^[\da-f]{24}$/i, 'Invalid member ID').safeParse(req.params.memberId);
+    if (!parsedId.success) throw new AppError(400, parsedId.error.issues[0].message);
+    const member = await loadSummaryMember(parsedId.data);
+    if (!member) throw new AppError(404, 'Jangi member not found');
+
+    const viewerId = String(req.user._id || req.user.id);
+    const memberId = String(member._id || member.id);
+    const permissions = req.user.permissions || [];
+    const hasPermission = (permission) => permissions.includes('*') || permissions.includes(permission);
+    const isSelf = viewerId === memberId;
+    const visibility = {
+      contributions: isSelf || hasPermission('payments:verify'),
+      payouts: isSelf || hasPermission('payouts:manage'),
+      savings: isSelf || hasPermission('savings:manage'),
+    };
+    const cycle = await loadSelectedCycle();
+    const isParticipant = Boolean(cycle?.participants?.some((participant) => (
+      String(participant?._id || participant) === memberId
+    )));
+    const [contributions, payouts, savingsBalance] = await Promise.all([
+      cycle && isParticipant && visibility.contributions
+        ? loadCycleContributions(memberId, cycle._id)
+        : null,
+      cycle && isParticipant && visibility.payouts
+        ? loadCyclePayouts(memberId, cycle._id)
+        : null,
+      visibility.savings ? loadSavingsBalance(memberId) : null,
+    ]);
+    const draw = cycle?.drawResults?.find((result) => String(result.member?._id || result.member) === memberId);
+
+    res.json({
+      member: {
+        id: memberId,
+        name: member.name || 'Jangi member',
+        picture: member.picture || null,
+      },
+      cycle: cycle ? {
+        id: String(cycle._id),
+        name: cycle.name,
+        status: cycle.status,
+        startDate: cycle.startDate,
+        endDate: cycle.endDate,
+        durationMonths: cycle.durationMonths,
+      } : null,
+      isParticipant,
+      draw: draw ? {
+        position: draw.position,
+        drawnAt: draw.drawnAt,
+        finalized: Boolean(draw.finalized) || (cycle.drawRulesVersion || 1) < 2 || (draw.attempts || 1) >= 2,
+      } : null,
+      visibility,
+      contributions: contributions?.map((item) => ({
+        month: item.month,
+        expectedAmount: item.expectedAmount,
+        amountPaid: item.amountPaid,
+        lateFeeAmount: item.lateFeeAmount,
+        lateFeePaid: item.lateFeePaid,
+        status: item.status,
+        dueDate: item.dueDate,
+        paymentDate: item.paymentDate,
+      })) ?? null,
+      payouts: payouts?.map((item) => ({
+        position: item.position,
+        amount: item.amount,
+        status: item.status,
+        scheduledDate: item.scheduledDate,
+        recipientConfirmedAt: item.recipientConfirmedAt,
+        disbursedAt: item.disbursedAt,
+      })) ?? null,
+      savings: visibility.savings ? { balance: savingsBalance } : null,
     });
   });
 

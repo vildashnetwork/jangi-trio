@@ -6,6 +6,7 @@ const schema = new mongoose.Schema({
   name: { type: String, required: true, trim: true },
   passwordHash: { type: String, select: false },
   picture: String,
+  lastSeenAt: Date,
   phone: { type: String, trim: true },
   status: { type: String, enum: ['pending', 'approved', 'suspended'], default: 'pending', index: true },
   roles: [{ type: String, enum: ['ordinary_member', 'minutes_secretary', 'financial_keeper', 'custodian_admin', 'president_admin'] }],

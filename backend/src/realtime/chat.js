@@ -32,6 +32,10 @@ export function attachChatRealtime(io, env, dependencies = {}) {
   const chatCallSessions = dependencies.chatCallSessions;
   const loadUser = dependencies.loadChatUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
+  const updateLastSeen = dependencies.updateChatLastSeen || (async (id, lastSeenAt) => {
+    const { default: User } = await import('../models/User.js');
+    await User.updateOne({ _id: id }, { $set: { lastSeenAt } });
+  });
   const onlineMembers = new Map();
   const activeChatSockets = new Map();
 
@@ -370,7 +374,16 @@ export function attachChatRealtime(io, env, dependencies = {}) {
       }
       const current = onlineMembers.get(user.id);
       current?.socketIds.delete(socket.id);
-      if (current && current.socketIds.size === 0) onlineMembers.delete(user.id);
+      if (current && current.socketIds.size === 0) {
+        onlineMembers.delete(user.id);
+        const lastSeenAt = new Date();
+        updateLastSeen(user.id, lastSeenAt)
+          .then(() => namespace.to(ROOM).emit('chat:last-seen:update', {
+            memberId: user.id,
+            lastSeenAt: lastSeenAt.toISOString(),
+          }))
+          .catch((error) => console.error('Unable to persist group chat last-seen status:', error));
+      }
       const activeSockets = activeChatSockets.get(user.id);
       activeSockets?.delete(socket.id);
       if (activeSockets?.size === 0) activeChatSockets.delete(user.id);

@@ -16,7 +16,7 @@ The chat's active-call admission state is held in the backend process. Run one b
 
 ## Build and run the mobile app
 
-LiveKit uses native WebRTC modules and cannot run in Expo Go. After configuring the backend, create and install a development or production native build, for example:
+The chat continues to work in Expo Go, but its native WebRTC module is not present there, so video calls require a development or production native build. Expo Go displays a build-required message when someone opens a call. After configuring the backend, create and install a build, for example:
 
 ```powershell
 npx expo run:android
