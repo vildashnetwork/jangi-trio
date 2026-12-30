@@ -380,6 +380,10 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     const storedReceipt = storedMessages.get(message._id).readReceipts[0];
     assert.equal(storedReceipt.memberId, 'bbbbbbbbbbbbbbbbbbbbbbbb');
     assert.equal(storedReceipt.readAt.toISOString(), readReceipt.readAt);
+    const repeatedReadUpdate = eventOnce(ada, 'chat:read:update');
+    bea.emit('chat:read', { messageIds: [message._id] });
+    await repeatedReadUpdate;
+    assert.equal(storedMessages.get(message._id).readReceipts.length, 1);
 
     const forbiddenDeletion = await new Promise((resolve) => {
       bea.emit('chat:delete-for-everyone', { messageId: pollMessage._id }, resolve);

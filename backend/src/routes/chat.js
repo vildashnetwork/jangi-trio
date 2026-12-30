@@ -5,8 +5,12 @@ import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { chatMessageIdSchema } from '../schemas/chat.js';
 import { serializeChatMessage } from '../chat/serialize.js';
+import { getLinkPreview, LinkPreviewError } from '../chat/linkPreview.js';
 
 const PAGE_SIZE = 50;
+const linkPreviewInputSchema = z.object({
+  url: z.string().url().max(2048),
+}).strict();
 
 export function createChatRouter(env, dependencies = {}) {
   const router = Router();
@@ -28,6 +32,17 @@ export function createChatRouter(env, dependencies = {}) {
         picture: member.picture || null,
       })),
     });
+  });
+
+  router.post('/link-preview', async (req, res) => {
+    const parsed = linkPreviewInputSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    try {
+      res.json({ preview: await getLinkPreview(parsed.data.url) });
+    } catch (previewError) {
+      if (previewError instanceof LinkPreviewError) throw new AppError(previewError.statusCode, previewError.message);
+      throw new AppError(502, 'The link preview could not be fetched.');
+    }
   });
 
   router.get('/messages', async (req, res) => {
