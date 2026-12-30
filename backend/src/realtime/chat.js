@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import ChatMessage from '../models/ChatMessage.js';
+import User from '../models/User.js';
 import { serializeChatMessage } from '../chat/serialize.js';
 import {
   chatMessageIdSchema,
@@ -10,6 +11,7 @@ import {
   chatVoteSchema,
 } from '../schemas/chat.js';
 import { notifyChatMembers as sendChatPush } from '../services/expoPush.js';
+import { createEmailNotifier } from '../services/emailNotifications.js';
 import { isChatAdmin } from '../services/chatAccess.js';
 
 const ROOM = 'approved-members';
@@ -26,6 +28,10 @@ export function attachChatRealtime(io, env, dependencies = {}) {
   const notifyChat = dependencies.notifyChat || ((message, sender, suppressedUserIds) => (
     sendChatPush({ message, sender, suppressedUserIds, env })
   ));
+  const notifyEmail = dependencies.notifyMemberEmail || createEmailNotifier(env, {
+    users: dependencies.emailUsers || User,
+    fetchImpl: dependencies.emailFetch,
+  });
   const chatCallSessions = dependencies.chatCallSessions;
   const loadUser = dependencies.loadChatUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
@@ -66,6 +72,7 @@ export function attachChatRealtime(io, env, dependencies = {}) {
   namespace.on('connection', (socket) => {
     const user = socket.data.chatUser;
     let presence = onlineMembers.get(user.id);
+    const becameOnline = !presence;
     if (!presence) {
       presence = { member: user, socketIds: new Set() };
       onlineMembers.set(user.id, presence);
@@ -75,6 +82,14 @@ export function attachChatRealtime(io, env, dependencies = {}) {
     socket.join(`member:${user.id}`);
     namespace.to(ROOM).emit('chat:presence', [...onlineMembers.values()].map(({ member }) => member));
     socket.emit('chat:call:state', chatCallSessions?.getActive() || null);
+    if (becameOnline) {
+      notifyEmail({
+        excludeIds: [user.id],
+        subject: `${user.name} is online in Jangi`,
+        title: 'A Jangi member is online',
+        message: `${user.name} is now online in the Jangi app.`,
+      }).catch((error) => console.error('Unable to email members about online presence:', error));
+    }
 
     socket.on('chat:activity', (value) => {
       if (typeof value?.active !== 'boolean') return;
@@ -119,6 +134,12 @@ export function attachChatRealtime(io, env, dependencies = {}) {
         const call = chatCallSessions.start(user, socket.id);
         publishCallState();
         acknowledgeCall(ack, { ok: true, call });
+        notifyEmail({
+          excludeIds: [user.id],
+          subject: `${user.name} started a Jangi video call`,
+          title: 'A Jangi group video call has started',
+          message: `${user.name} started a group video call. Open Jangi Management to join.`,
+        }).catch((error) => console.error('Unable to email members about a group call:', error));
       } catch (error) {
         acknowledgeCall(ack, { ok: false, error: error.message || 'Unable to start a group call.' });
       }

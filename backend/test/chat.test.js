@@ -533,6 +533,7 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
   const httpServer = createServer();
   const io = new SocketServer(httpServer);
   const chatCallSessions = createChatCallSessions();
+  const emailNotifications = [];
   attachChatRealtime(io, {
     ...env,
     LIVEKIT_URL: 'wss://livekit.example.com',
@@ -542,6 +543,7 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     loadChatUser: async (id) => users.get(id),
     updateChatLastSeen: async () => {},
     notifyChat: async () => {},
+    notifyMemberEmail: async (notification) => { emailNotifications.push(notification); },
     chatMessages: fakeChatMessages,
     chatCallSessions,
   });
@@ -590,6 +592,10 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     assert.deepEqual(beaMembers.map((member) => member.name).sort(), ['Ada', 'Bea']);
     assert.deepEqual(adaMembers.map((member) => member.name).sort(), ['Ada', 'Bea']);
     assert.equal(Object.hasOwn(beaMembers[0], 'email'), false);
+    assert.deepEqual(emailNotifications.slice(0, 2).map(({ excludeIds }) => excludeIds), [
+      ['aaaaaaaaaaaaaaaaaaaaaaaa'],
+      ['bbbbbbbbbbbbbbbbbbbbbbbb'],
+    ]);
 
     const callStartedForBea = eventOnce(bea, 'chat:call:state');
     const startCallResponse = new Promise((resolve) => ada.emit('chat:call:start', {}, resolve));
@@ -597,6 +603,8 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     assert.equal(startAck.ok, true);
     assert.equal(activeCall.roomName, startAck.call.roomName);
     assert.equal(activeCall.participants.length, 1);
+    assert.equal(emailNotifications[2].subject, 'Ada started a Jangi video call');
+    assert.deepEqual(emailNotifications[2].excludeIds, ['aaaaaaaaaaaaaaaaaaaaaaaa']);
     const callJoinedForAda = eventOnce(ada, 'chat:call:state');
     const callJoinedForBea = eventOnce(bea, 'chat:call:state');
     const joinCallResponse = new Promise((resolve) => bea.emit('chat:call:join', { roomName: activeCall.roomName }, resolve));

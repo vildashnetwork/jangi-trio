@@ -38,10 +38,10 @@ export function createApp(env, dependencies = {}) {
   app.use('/api/auth', createAuthRouter(env, dependencies));
   app.use('/api', createGoogleCallbackRouter(env, dependencies));
   app.use('/api/jangi', createJangiRouter(env));
-  app.use('/api/contributions', createContributionRouter(env));
-  app.use('/api/savings', createSavingsRouter(env));
+  app.use('/api/contributions', createContributionRouter(env, dependencies));
+  app.use('/api/savings', createSavingsRouter(env, dependencies));
   app.use('/api/ballots', createBallotRouter(env));
-  app.use('/api/payouts', createPayoutRouter(env));
+  app.use('/api/payouts', createPayoutRouter(env, dependencies));
   app.use('/api/gallery', createGalleryRouter(env, dependencies));
   app.use('/api/minutes', createMinutesRouter(env, dependencies));
   app.use('/api/chat', createChatRouter(env, dependencies));

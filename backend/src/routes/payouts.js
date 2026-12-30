@@ -8,6 +8,7 @@ import Notification from '../models/Notification.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getMemberDataFilter } from '../services/memberDataScope.js';
+import { createEmailNotifier } from '../services/emailNotifications.js';
 
 export function matchesFinalizedJangiDraw(cycle, memberId, position) {
   const draw = cycle?.drawResults?.find((item) => String(item.member?._id || item.member) === String(memberId));
@@ -48,8 +49,15 @@ export function nextJangiPayoutPosition(cycle, payouts = []) {
   return null;
 }
 
-export function createPayoutRouter(env) {
+export function createPayoutRouter(env, dependencies = {}) {
   const router = Router();
+  const notifyEmail = dependencies.notifyMemberEmail || createEmailNotifier(env, {
+    users: dependencies.emailUsers,
+    fetchImpl: dependencies.emailFetch,
+  });
+  const emailMember = (payload) => notifyEmail(payload).catch((error) => {
+    console.error('Unable to send Jangi payout email notification:', error);
+  });
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   router.use(auth);
 
@@ -125,6 +133,12 @@ export function createPayoutRouter(env) {
       throw error;
     }
     await AuditLog.create({ actor: req.user._id, action: 'payout.schedule', entityType: 'Payout', entityId: payout._id, after: payout.toObject(), ip: req.ip });
+    emailMember({
+      recipientIds: [String(payout.member)],
+      subject: 'Jangi payout scheduled',
+      title: 'Your Jangi payout is scheduled',
+      message: `Your payout of ${payout.amount.toLocaleString()} FCFA is scheduled for ${new Date(payout.scheduledDate).toLocaleDateString()}.`,
+    });
     res.status(201).json(payout);
   });
 
@@ -225,6 +239,12 @@ export function createPayoutRouter(env) {
       ip: req.ip,
     });
     if (String(payout.member) !== String(req.user._id)) {
+      emailMember({
+        recipientIds: [String(payout.member)],
+        subject: 'Jangi payout confirmed',
+        title: 'Your Jangi payout is confirmed',
+        message: `Your Jangi payout of ${payout.amount.toLocaleString()} FCFA has been disbursed.`,
+      });
       await Notification.create({
         recipient: payout.member,
         type: 'financial_confirmation',

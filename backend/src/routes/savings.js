@@ -10,6 +10,7 @@ import Notification from '../models/Notification.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getMemberDataFilter } from '../services/memberDataScope.js';
+import { createEmailNotifier } from '../services/emailNotifications.js';
 
 export function isSavingsDepositReviewable(transaction) {
   return transaction?.type === 'deposit' && transaction.status === 'pending';
@@ -19,8 +20,15 @@ export function canIssueSavingsPayout(balance, amount) {
   return Number.isSafeInteger(amount) && amount > 0 && Number(balance) >= amount;
 }
 
-export function createSavingsRouter(env) {
+export function createSavingsRouter(env, dependencies = {}) {
   const router = Router();
+  const notifyEmail = dependencies.notifyMemberEmail || createEmailNotifier(env, {
+    users: dependencies.emailUsers,
+    fetchImpl: dependencies.emailFetch,
+  });
+  const emailMember = (payload) => notifyEmail(payload).catch((error) => {
+    console.error('Unable to send savings email notification:', error);
+  });
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   router.use(auth);
 
@@ -183,6 +191,14 @@ export function createSavingsRouter(env) {
     } finally {
       await session.endSession();
     }
+    if (String(reviewed.member) !== String(req.user._id)) {
+      emailMember({
+        recipientIds: [String(reviewed.member)],
+        subject: `Savings payment ${parsed.data.decision}`,
+        title: `Savings payment ${parsed.data.decision}`,
+        message: `Your savings payment of ${reviewed.amount.toLocaleString()} FCFA was ${parsed.data.decision}.`,
+      });
+    }
     res.json(reviewed);
   });
 
@@ -251,6 +267,14 @@ export function createSavingsRouter(env) {
     } finally {
       await session.endSession();
     }
+    if (String(transaction.member) !== String(req.user._id)) {
+      emailMember({
+        recipientIds: [String(transaction.member)],
+        subject: 'Savings withdrawal confirmed',
+        title: 'Savings withdrawal confirmed',
+        message: `Your savings withdrawal of ${transaction.amount.toLocaleString()} FCFA has been confirmed.`,
+      });
+    }
     res.status(201).json(transaction);
   });
 
@@ -282,6 +306,12 @@ export function createSavingsRouter(env) {
     request.reviewNote = parsed.data.note;
     await request.save();
     await AuditLog.create({ actor: req.user._id, action: `assistance.${parsed.data.decision}`, entityType: 'AssistanceRequest', entityId: request._id, after: request.toObject(), ip: req.ip });
+    emailMember({
+      recipientIds: [String(request.member)],
+      subject: `Borrow request ${parsed.data.decision}`,
+      title: `Borrow request ${parsed.data.decision}`,
+      message: `Your borrow request for ${request.requestedAmount.toLocaleString()} FCFA was ${parsed.data.decision}.${parsed.data.note ? ` Note: ${parsed.data.note}` : ''}`,
+    });
     res.json(request);
   });
 

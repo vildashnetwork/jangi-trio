@@ -69,7 +69,7 @@ test('minutes report when Groq cannot access the configured text model', async (
   }
 });
 
-test('minutes stay private and Groq dictation, refinement, and summaries use the expected flow', async () => {
+test('meeting minutes are separate shared records that members can read and edit', async () => {
   const users = new Map([
     ['member-a', { _id: 'member-a', status: 'approved', roles: [], permissions: [] }],
     ['member-b', { _id: 'member-b', status: 'approved', roles: [], permissions: [] }],
@@ -95,11 +95,9 @@ test('minutes stay private and Groq dictation, refinement, and summaries use the
       return this;
     }
 
-    static find(filter) {
-      const found = [...records.values()].filter((record) => !filter.author || String(record.author) === String(filter.author));
+    static find() {
       return {
-        sort() { return this; },
-        limit: async (count) => found.slice(0, count),
+        sort: async () => [...records.values()].sort((first, second) => second.updatedAt - first.updatedAt),
       };
     }
 
@@ -124,7 +122,7 @@ test('minutes stay private and Groq dictation, refinement, and summaries use the
         return { ok: true, json: async () => ({ text: 'The treasurer will call the members tomorrow.' }) };
       }
       const request = JSON.parse(options.body);
-      const isSummary = request.messages[0].content.includes('Summarize private meeting minutes');
+      const isSummary = request.messages[0].content.includes('Summarize meeting minutes');
       return {
         ok: true,
         json: async () => ({
@@ -152,10 +150,27 @@ test('minutes stay private and Groq dictation, refinement, and summaries use the
     assert.equal(savedResponse.status, 201);
     const saved = await savedResponse.json();
 
-    const privateList = await request('', 'member-b');
-    assert.deepEqual(await privateList.json(), []);
-    assert.equal((await request(`/${saved._id}`, 'member-b')).status, 404);
+    const secondSavedResponse = await request('', 'member-b', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Quarterly meeting', content: 'Budget review and next steps.' }),
+    });
+    assert.equal(secondSavedResponse.status, 201);
+    const secondSaved = await secondSavedResponse.json();
+    assert.notEqual(secondSaved._id, saved._id);
+
+    const sharedList = await request('', 'member-b');
+    assert.equal((await sharedList.json()).length, 2);
+    assert.equal((await request(`/${saved._id}`, 'member-b')).status, 200);
     assert.equal((await request(`/${saved._id}`, 'admin-a')).status, 200);
+
+    const sharedEdit = await request(`/${saved._id}`, 'member-b', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Monthly Jangi meeting' }),
+    });
+    assert.equal(sharedEdit.status, 200);
+    assert.equal((await sharedEdit.json()).title, 'Monthly Jangi meeting');
 
     const audio = new FormData();
     audio.append('audio', new Blob(['mock audio data'], { type: 'audio/mp4' }), 'dictation.m4a');

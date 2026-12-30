@@ -3,6 +3,7 @@ import AppSettings from '../models/AppSettings.js';
 import Contribution from '../models/Contribution.js';
 import JangiCycle from '../models/JangiCycle.js';
 import Membership from '../models/Membership.js';
+import { createEmailNotifier } from './emailNotifications.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const POLICY_KEY = 'jangiPaymentPolicy';
@@ -68,9 +69,17 @@ export async function reconcileJangiPaymentSchedule({
   memberships = Membership,
   contributions = Contribution,
   settings = AppSettings,
+  notifyMemberEmail,
+  emailUsers,
+  emailFetch,
+  env,
   now = new Date(),
 } = {}) {
   const policy = await getJangiPaymentPolicy(settings);
+  const notifyEmail = notifyMemberEmail || createEmailNotifier(env || {}, {
+    users: emailUsers,
+    fetchImpl: emailFetch,
+  });
   const cyclesToSchedule = await cycles.find({ status: { $in: ['active', 'completed'] } });
   for (const cycle of cyclesToSchedule) {
     if (!cycle.participants.length || !cycle.durationMonths) continue;
@@ -132,14 +141,48 @@ export async function reconcileJangiPaymentSchedule({
       };
     });
     if (feeUpdates.length) await contributions.bulkWrite(feeUpdates, { ordered: false });
+
+    for (const contribution of unpaid) {
+      const dueDate = getMonthlyPaymentDueDate(contribution.month, policy.dueDay);
+      if (localDayNumber(dueDate) !== localDayNumber(now) || !contribution._id) continue;
+      const claim = await contributions.updateOne(
+        {
+          _id: contribution._id,
+          status: { $in: ['pending', 'overdue', 'rejected'] },
+          $or: [{ dueReminderSentAt: { $exists: false } }, { dueReminderSentAt: null }],
+        },
+        { $set: { dueReminderSentAt: now } },
+      );
+      if (!claim.matchedCount) continue;
+      try {
+        const sent = await notifyEmail({
+          recipientIds: [String(contribution.member)],
+          subject: `Jangi contribution due${cycle.name ? `: ${cycle.name}` : ''}`,
+          title: 'Your Jangi contribution is due today',
+          message: `Your monthly Jangi contribution of ${Number(contribution.expectedAmount || 0).toLocaleString()} FCFA is due today${cycle.name ? ` for ${cycle.name}` : ''}.`,
+        });
+        if (sent === false) {
+          await contributions.updateOne(
+            { _id: contribution._id, dueReminderSentAt: now },
+            { $unset: { dueReminderSentAt: '' } },
+          );
+        }
+      } catch (error) {
+        await contributions.updateOne(
+          { _id: contribution._id, dueReminderSentAt: now },
+          { $unset: { dueReminderSentAt: '' } },
+        );
+        console.error(`Unable to email Jangi due-date reminder for contribution ${contribution._id}:`, error);
+      }
+    }
   }
   return policy;
 }
 
-export function startJangiPaymentSchedule() {
+export function startJangiPaymentSchedule(env) {
   return cron.schedule('0 0 * * *', async () => {
     try {
-      await reconcileJangiPaymentSchedule();
+      await reconcileJangiPaymentSchedule({ env });
     } catch (error) {
       console.error('Jangi monthly payment schedule failed:', error);
     }

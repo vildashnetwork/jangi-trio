@@ -8,6 +8,7 @@ const schema = new mongoose.Schema({
   cycle: { type: mongoose.Schema.Types.ObjectId, ref: 'JangiCycle', required: true, index: true },
   month: { type: Date, required: true },
   dueDate: Date,
+  dueReminderSentAt: Date,
   expectedAmount: positiveInt,
   amountPaid: { ...positiveInt, default: 0 },
   lateFeeAmount: { ...positiveInt, default: 0 },

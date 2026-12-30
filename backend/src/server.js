@@ -36,11 +36,11 @@ await ensureInitialAdmin();
 await ensureJangiPlans();
 await ensureAdminJangiMemberships();
 try {
-  await reconcileJangiPaymentSchedule();
+  await reconcileJangiPaymentSchedule({ env });
 } catch (error) {
   console.error('Initial Jangi payment schedule reconciliation failed:', error);
 }
-startJangiPaymentSchedule();
+startJangiPaymentSchedule(env);
 const chatCallSessions = createChatCallSessions();
 startExpoPushReceiptPolling(env);
 let broadcastChatAppearance = () => {};

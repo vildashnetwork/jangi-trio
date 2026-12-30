@@ -50,3 +50,53 @@ test('reconciliation pre-creates each participant’s installments without a fak
   assert.equal(createdOperations[0].updateOne.update.$setOnInsert.dueDate.toISOString(), '2027-01-30T00:00:00.000Z');
   assert.equal('recordedBy' in createdOperations[0].updateOne.update.$setOnInsert, false);
 });
+
+test('Jangi emails each member once on their monthly due date', async () => {
+  const reminders = [];
+  const reminderClaims = new Set();
+  const contribution = {
+    _id: 'contribution-id',
+    member: 'member-id',
+    month: new Date('2027-01-01T00:00:00.000Z'),
+    dueDate: new Date('2027-01-30T00:00:00.000Z'),
+    expectedAmount: 7000,
+    status: 'pending',
+  };
+  const contributions = {
+    bulkWrite: async () => {},
+    find: async () => [contribution],
+    updateOne: async (filter, update) => {
+      if (update.$set?.dueReminderSentAt) {
+        if (reminderClaims.has(filter._id)) return { matchedCount: 0 };
+        reminderClaims.add(filter._id);
+      }
+      if (update.$unset?.dueReminderSentAt) reminderClaims.delete(filter._id);
+      return { matchedCount: 1 };
+    },
+  };
+  const options = {
+    cycles: {
+      find: async () => [{
+        _id: 'cycle-id',
+        name: 'Jangi Cycle',
+        startDate: new Date('2027-01-01T00:00:00.000Z'),
+        durationMonths: 1,
+        participants: ['member-id'],
+      }],
+    },
+    memberships: {
+      find: () => ({ populate: async () => [{ user: 'member-id', plan: { monthlyAmount: 7000 } }] }),
+    },
+    contributions,
+    settings: { findOne: async () => ({ value: { dueDay: 30, dailyLateFee: 500, graceDays: 0 } }) },
+    notifyMemberEmail: async (notification) => { reminders.push(notification); },
+    now: new Date('2027-01-30T12:00:00.000Z'),
+  };
+
+  await reconcileJangiPaymentSchedule(options);
+  await reconcileJangiPaymentSchedule(options);
+
+  assert.equal(reminders.length, 1);
+  assert.deepEqual(reminders[0].recipientIds, ['member-id']);
+  assert.match(reminders[0].message, /7,000 FCFA is due today/);
+});

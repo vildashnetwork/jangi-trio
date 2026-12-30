@@ -15,9 +15,17 @@ import {
   getJangiPaymentPolicy,
   getMonthlyPaymentDueDate,
 } from '../services/jangiPaymentSchedule.js';
+import { createEmailNotifier } from '../services/emailNotifications.js';
 
-export function createContributionRouter(env) {
+export function createContributionRouter(env, dependencies = {}) {
   const router = Router();
+  const notifyEmail = dependencies.notifyMemberEmail || createEmailNotifier(env, {
+    users: dependencies.emailUsers,
+    fetchImpl: dependencies.emailFetch,
+  });
+  const emailMember = (payload) => notifyEmail(payload).catch((error) => {
+    console.error('Unable to send Jangi contribution email notification:', error);
+  });
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   router.use(auth);
 
@@ -101,6 +109,14 @@ export function createContributionRouter(env) {
     before.adminNote = parsed.data.note;
     before.rejectionReason = parsed.data.reason;
     await before.save();
+    if (String(before.member) !== String(req.user._id)) {
+      emailMember({
+        recipientIds: [String(before.member)],
+        subject: `Jangi contribution ${parsed.data.decision}`,
+        title: `Jangi contribution ${parsed.data.decision}`,
+        message: `Your Jangi contribution of ${before.amountPaid.toLocaleString()} FCFA was ${parsed.data.decision}.${parsed.data.reason ? ` Reason: ${parsed.data.reason}` : ''}`,
+      });
+    }
     if (parsed.data.decision === 'confirmed' && String(before.member) !== String(req.user._id)) {
       await Notification.create({
         recipient: before.member,
