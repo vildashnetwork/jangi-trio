@@ -2,8 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
+import { loadEnv } from '../src/config/env.js';
 
 const secret = 'meeting-minutes-test-secret-012345';
+
+test('minutes default to the currently available Groq text model', () => {
+  const env = loadEnv({ MONGODB_URI: 'mongodb://localhost/test', JWT_ACCESS_SECRET: secret });
+  assert.equal(env.GROQ_TEXT_MODEL, 'openai/gpt-oss-120b');
+});
 
 test('minutes transcription reports when Groq is not configured', async () => {
   const user = { _id: 'member-a', status: 'approved', roles: [], permissions: [] };
@@ -23,6 +29,40 @@ test('minutes transcription reports when Groq is not configured', async () => {
     });
     assert.equal(response.status, 503);
     assert.deepEqual(await response.json(), { error: 'Groq is not configured on the backend' });
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('minutes report when Groq cannot access the configured text model', async () => {
+  const user = { _id: 'member-a', status: 'approved', roles: [], permissions: [] };
+  const textModel = 'llama-3.3-70b-versatile';
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+    GROQ_API_KEY: 'test-groq-key',
+    GROQ_TEXT_MODEL: textModel,
+  }, {
+    loadMinutesUser: async (id) => id === user._id ? user : null,
+    groqFetch: async () => ({ ok: false, status: 404 }),
+  }).listen(0);
+  const token = jwt.sign({ sub: user._id, type: 'access', ver: 0 }, secret, { expiresIn: '15m' });
+
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/minutes/refine`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ text: 'Meeting notes.' }),
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: `Groq text model "${textModel}" was not found or is unavailable to this account`,
+    });
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
@@ -74,7 +114,7 @@ test('minutes stay private and Groq dictation, refinement, and summaries use the
     JWT_ACCESS_SECRET: secret,
     GROQ_API_KEY: 'test-groq-key',
     GROQ_TRANSCRIPTION_MODEL: 'whisper-large-v3-turbo',
-    GROQ_TEXT_MODEL: 'llama-3.3-70b-versatile',
+    GROQ_TEXT_MODEL: 'openai/gpt-oss-120b',
   }, {
     minutes: FakeMeetingMinute,
     loadMinutesUser: async (id) => users.get(String(id)) || null,
@@ -127,6 +167,7 @@ test('minutes stay private and Groq dictation, refinement, and summaries use the
     assert.equal(groqRequests.length, 2);
     assert.equal(groqRequests[0].url, 'https://api.groq.com/openai/v1/audio/transcriptions');
     assert.equal(groqRequests[1].url, 'https://api.groq.com/openai/v1/chat/completions');
+    assert.equal(JSON.parse(groqRequests[1].options.body).model, 'openai/gpt-oss-120b');
 
     const summaryResponse = await request(`/${saved._id}/summary`, 'member-a', { method: 'POST' });
     assert.equal(summaryResponse.status, 200);

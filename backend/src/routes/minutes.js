@@ -69,7 +69,12 @@ async function requestChatCompletion(fetchImpl, env, messages, maxCompletionToke
       max_completion_tokens: maxCompletionTokens,
     }),
   });
-  if (!response.ok) throw new AppError(502, `Groq text processing failed (${response.status})`);
+  if (!response.ok) {
+    const message = response.status === 404
+      ? `Groq text model "${env.GROQ_TEXT_MODEL}" was not found or is unavailable to this account`
+      : `Groq text processing failed (${response.status})`;
+    throw new AppError(502, message);
+  }
   const result = await response.json();
   const text = result.choices?.[0]?.message?.content;
   if (typeof text !== 'string' || !text.trim()) throw new AppError(502, 'Groq returned no text');
