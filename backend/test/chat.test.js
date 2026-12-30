@@ -20,6 +20,12 @@ const tokenFor = (id, type = 'access') => jwt.sign({ sub: id, type }, secret, { 
 test('LiveKit environment settings are optional but must be configured as a complete set', () => {
   const base = { MONGODB_URI: 'mongodb://localhost/jangi', JWT_ACCESS_SECRET: secret };
   assert.equal(loadEnv(base).LIVEKIT_URL, undefined);
+  assert.throws(() => loadEnv({
+    ...base,
+    LIVEKIT_URL: 'https://livekit.example.com',
+    LIVEKIT_API_KEY: 'test-key',
+    LIVEKIT_API_SECRET: 's'.repeat(32),
+  }), /LIVEKIT_URL must use ws:\/\/ or wss:\/\//);
   assert.throws(() => loadEnv({ ...base, LIVEKIT_URL: 'wss://livekit.example.com' }), /must be configured together/);
   const configured = loadEnv({
     ...base,

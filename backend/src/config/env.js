@@ -22,7 +22,10 @@ const schema = z.object({
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().trim().min(1).optional(),
   ),
-  LIVEKIT_URL: optionalConfigString(z.string().url()),
+  LIVEKIT_URL: optionalConfigString(z.string().url().refine(
+    (value) => /^wss?:\/\//i.test(value),
+    'LIVEKIT_URL must use ws:// or wss://.',
+  )),
   LIVEKIT_API_KEY: optionalConfigString(z.string().trim().min(1)),
   LIVEKIT_API_SECRET: optionalConfigString(z.string().trim().min(32)),
   CORS_ORIGIN: z.string().default('http://localhost:8081'),
