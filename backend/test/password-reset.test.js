@@ -119,7 +119,15 @@ test('email password reset sends a one-time Brevo link and invalidates old sessi
 
     const replay = await post('reset-password', { token, newPassword: 'another-new-password' });
     assert.equal(replay.status, 400);
+
+    const expiredToken = 'c'.repeat(64);
+    member.passwordResetTokenHash = crypto.createHash('sha256').update(expiredToken).digest('hex');
+    member.passwordResetExpiresAt = new Date(Date.now() - 1000);
+    await member.save();
+    const expired = await post('reset-password', { token: expiredToken, newPassword: 'another-new-password' });
+    assert.equal(expired.status, 400);
   } finally {
+    server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
 });

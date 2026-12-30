@@ -14,6 +14,7 @@ import { createOperationsRouter } from './routes/operations.js';
 import { createGalleryRouter } from './routes/gallery.js';
 import { createChatRouter } from './routes/chat.js';
 import { createAdminRouter } from './routes/admin.js';
+import { createMinutesRouter } from './routes/minutes.js';
 import Contribution from './models/Contribution.js';
 import Payout from './models/Payout.js';
 import SavingsAccount from './models/SavingsAccount.js';
@@ -42,6 +43,7 @@ export function createApp(env, dependencies = {}) {
   app.use('/api/ballots', createBallotRouter(env));
   app.use('/api/payouts', createPayoutRouter(env));
   app.use('/api/gallery', createGalleryRouter(env, dependencies));
+  app.use('/api/minutes', createMinutesRouter(env, dependencies));
   app.use('/api/chat', createChatRouter(env, dependencies));
   app.use('/api', createOperationsRouter(env, dependencies));
 

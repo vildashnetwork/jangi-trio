@@ -22,6 +22,9 @@ const schema = z.object({
   BREVO_SENDER_EMAIL: z.string().email().default('wicikimedia@gmail.com'),
   BREVO_SENDER_NAME: z.string().trim().min(1).default('Trio Jangi'),
   PASSWORD_RESET_URL: z.string().trim().min(1).default('jangi://password-reset'),
+  GROQ_API_KEY: optionalConfigString(z.string().trim().min(1)),
+  GROQ_TRANSCRIPTION_MODEL: z.string().trim().min(1).default('whisper-large-v3-turbo'),
+  GROQ_TEXT_MODEL: z.string().trim().min(1).default('llama-3.3-70b-versatile'),
   EXPO_ACCESS_TOKEN: z.preprocess(
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().trim().min(1).optional(),
