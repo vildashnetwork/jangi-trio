@@ -7,6 +7,7 @@ import { io as connectSocket } from 'socket.io-client';
 import { createApp } from '../src/app.js';
 import { attachChatRealtime } from '../src/realtime/chat.js';
 import { chatMessageInputSchema } from '../src/schemas/chat.js';
+import { serializeChatMessage } from '../src/chat/serialize.js';
 
 const secret = 'c'.repeat(32);
 const env = { NODE_ENV: 'test', CORS_ORIGIN: 'http://localhost:8081', JWT_ACCESS_SECRET: secret };
@@ -107,6 +108,82 @@ test('chat member directory exposes approved members without private account dat
   }
 });
 
+test('chat media endpoint pages visible media with sender and message date', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const entries = Array.from({ length: 52 }, (_, index) => ({
+    _id: String(index + 1).padStart(24, '0'),
+    member: { _id: memberId, name: 'Ada', picture: 'https://example.com/ada.jpg' },
+    media: [{ mediaUrl: `https://res.cloudinary.com/demo/image/upload/${index}.jpg`, mediaType: 'image' }],
+    hiddenFor: [],
+    deletedAt: null,
+    createdAt: new Date(index * 1000).toISOString(),
+  }));
+  entries.push(
+    { _id: '000000000000000000000053', member: { _id: memberId }, media: [{ mediaUrl: 'hidden.jpg' }], hiddenFor: [memberId], deletedAt: null },
+    { _id: '000000000000000000000054', member: { _id: memberId }, media: [{ mediaUrl: 'deleted.jpg' }], hiddenFor: [], deletedAt: new Date() },
+  );
+  const server = createApp(env, {
+    loadChatUser: async (id) => ({ _id: id, status: 'approved' }),
+    chatMessages: {
+      find(filter) {
+        let found = entries.filter((entry) => (
+          entry.media.length > 0
+          && !entry.hiddenFor.includes(filter.hiddenFor.$ne)
+          && (entry.deletedAt == null || filter.deletedAt !== null)
+          && (!filter._id || entry._id < filter._id.$lt)
+        ));
+        let limit = found.length;
+        return {
+          sort() { found = found.sort((first, second) => second._id.localeCompare(first._id)); return this; },
+          limit(value) { limit = value; return this; },
+          populate() { return this; },
+          lean: async () => found.slice(0, limit),
+        };
+      },
+    },
+  }).listen(0);
+
+  try {
+    const url = `http://localhost:${server.address().port}/api/chat/media`;
+    const headers = { Authorization: `Bearer ${tokenFor(memberId)}` };
+    const first = await fetch(url, { headers });
+    const firstPage = await first.json();
+    assert.equal(first.status, 200);
+    assert.equal(firstPage.media.length, 50);
+    assert.equal(firstPage.media[0].member.name, 'Ada');
+    assert.equal(firstPage.media[0].createdAt, entries[51].createdAt);
+    assert.equal(firstPage.hasMore, true);
+
+    const second = await fetch(`${url}?before=${firstPage.nextCursor}`, { headers });
+    const secondPage = await second.json();
+    assert.equal(secondPage.media.length, 2);
+    assert.equal(secondPage.hasMore, false);
+    assert.equal(secondPage.media.some((item) => item.mediaUrl === 'hidden.jpg' || item.mediaUrl === 'deleted.jpg'), false);
+
+    const invalidCursor = await fetch(`${url}?before=invalid`, { headers });
+    assert.equal(invalidCursor.status, 400);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test('chat message serialization preserves read timestamps when available', () => {
+  const serialized = serializeChatMessage({
+    _id: '000000000000000000000001',
+    member: { _id: 'aaaaaaaaaaaaaaaaaaaaaaaa', name: 'Ada' },
+    readBy: ['bbbbbbbbbbbbbbbbbbbbbbbb'],
+    readReceipts: [{
+      memberId: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+      readAt: new Date('2026-12-30T05:30:00.000Z'),
+    }],
+  });
+  assert.deepEqual(serialized.readBy, ['bbbbbbbbbbbbbbbbbbbbbbbb']);
+  assert.deepEqual(serialized.readReceipts, [{
+    memberId: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+    readAt: new Date('2026-12-30T05:30:00.000Z'),
+  }]);
+});
+
 test('Socket.IO chat requires approved access tokens and broadcasts messages and presence', async () => {
   const users = new Map([
     ['aaaaaaaaaaaaaaaaaaaaaaaa', { _id: 'aaaaaaaaaaaaaaaaaaaaaaaa', name: 'Ada', email: 'ada@example.com', status: 'approved' }],
@@ -137,14 +214,28 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
       const list = path.split('.').reduce((target, key) => target[key], record);
       if (!list.includes(value)) list.push(value);
     }
+    for (const [path, value] of Object.entries(update.$push || {})) {
+      const list = path.split('.').reduce((target, key) => target[key], record);
+      list.push(value);
+    }
   };
-  const matches = (record, filter) => Boolean(record)
-    && (!filter._id || record._id === filter._id)
+  const matches = (record, filter) => {
+    const ids = filter._id?.$in;
+    const matchesId = !filter._id || (Array.isArray(ids) ? ids.includes(record._id) : record._id === filter._id);
+    const memberFilter = filter.member;
+    const matchesMember = !memberFilter
+      || (typeof memberFilter === 'object' && memberFilter.$ne
+        ? record.member._id !== memberFilter.$ne
+        : record.member._id === memberFilter);
+    return Boolean(record)
+    && matchesId
     && (!filter.type || record.type === filter.type)
-    && (!filter.member || record.member._id === filter.member)
+    && matchesMember
     && (!filter['poll.closedAt'] || !record.poll?.closedAt)
     && (!filter.deletedAt || !record.deletedAt)
-    && (!filter.hiddenFor || !record.hiddenFor.includes(filter.hiddenFor.$ne));
+    && (!filter.hiddenFor || !record.hiddenFor.includes(filter.hiddenFor.$ne))
+    && (!filter.readBy || !record.readBy.includes(filter.readBy.$ne));
+  };
   const fakeChatMessages = {
     async create(input) {
       const member = users.get(input.member);
@@ -155,6 +246,7 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
         poll: input.poll ? { ...input.poll, votes: new Map() } : undefined,
         reactions: new Map(),
         readBy: input.readBy || [],
+        readReceipts: input.readReceipts || [],
         hiddenFor: [],
         media: input.media || [],
         createdAt: new Date().toISOString(),
@@ -278,6 +370,16 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     const [updatedPoll, voteAck] = await Promise.all([voteUpdate, voteResponse]);
     assert.equal(voteAck.ok, true);
     assert.deepEqual(updatedPoll.poll.votes['bbbbbbbbbbbbbbbbbbbbbbbb'], [pollMessage.poll.options[0].id]);
+
+    const readUpdate = eventOnce(ada, 'chat:read:update');
+    bea.emit('chat:read', { messageIds: [message._id] });
+    const readReceipt = await readUpdate;
+    assert.equal(readReceipt.memberId, 'bbbbbbbbbbbbbbbbbbbbbbbb');
+    assert.deepEqual(readReceipt.messageIds, [message._id]);
+    assert.ok(Date.parse(readReceipt.readAt));
+    const storedReceipt = storedMessages.get(message._id).readReceipts[0];
+    assert.equal(storedReceipt.memberId, 'bbbbbbbbbbbbbbbbbbbbbbbb');
+    assert.equal(storedReceipt.readAt.toISOString(), readReceipt.readAt);
 
     const forbiddenDeletion = await new Promise((resolve) => {
       bea.emit('chat:delete-for-everyone', { messageId: pollMessage._id }, resolve);

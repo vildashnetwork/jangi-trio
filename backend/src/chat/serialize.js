@@ -13,6 +13,12 @@ export function serializeChatMessage(record) {
     votes: plainMap(value.poll.votes),
     closedAt: value.poll.closedAt || null,
   } : null;
+  const readReceipts = (value.readReceipts || []).flatMap((receipt) => {
+    const memberId = receipt.memberId?._id || receipt.memberId;
+    return memberId
+      ? [{ memberId: String(memberId), readAt: receipt.readAt || null }]
+      : [];
+  });
 
   return {
     _id: String(value._id),
@@ -28,6 +34,7 @@ export function serializeChatMessage(record) {
     } : null,
     reactions: plainMap(value.reactions),
     readBy: (value.readBy || []).map((id) => String(id?._id || id)),
+    readReceipts,
     deletedAt: value.deletedAt || null,
     createdAt: value.createdAt,
     member: {

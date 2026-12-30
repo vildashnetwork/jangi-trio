@@ -52,5 +52,47 @@ export function createChatRouter(env, dependencies = {}) {
     });
   });
 
+  router.get('/media', async (req, res) => {
+    const filter = {
+      hiddenFor: { $ne: req.user._id },
+      deletedAt: null,
+      'media.0': { $exists: true },
+    };
+    if (req.query.before !== undefined) {
+      const parsed = chatMessageIdSchema.safeParse(req.query.before);
+      if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+      filter._id = { $lt: parsed.data };
+    }
+
+    const records = await chatMessages.find(filter)
+      .sort({ _id: -1 })
+      .limit(PAGE_SIZE + 1)
+      .populate('member', 'name picture')
+      .lean();
+    const hasMore = records.length > PAGE_SIZE;
+    const messages = records.slice(0, PAGE_SIZE);
+    const media = messages.flatMap((record) => {
+      const messageId = String(record._id);
+      const member = record.member && typeof record.member === 'object' ? record.member : {};
+      return (record.media || []).map((item, index) => ({
+        ...item,
+        id: `${messageId}:${index}`,
+        messageId,
+        member: {
+          id: String(member._id || member.id || record.member),
+          name: member.name || 'Jangi member',
+          picture: member.picture || null,
+        },
+        createdAt: record.createdAt,
+      }));
+    });
+
+    res.json({
+      media,
+      hasMore,
+      nextCursor: hasMore ? String(records[PAGE_SIZE - 1]._id) : null,
+    });
+  });
+
   return router;
 }

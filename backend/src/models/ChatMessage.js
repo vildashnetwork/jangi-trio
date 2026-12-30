@@ -26,6 +26,11 @@ const replySchema = new mongoose.Schema({
   hasMedia: { type: Boolean, default: false },
 }, { _id: false });
 
+const readReceiptSchema = new mongoose.Schema({
+  memberId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  readAt: { type: Date, required: true },
+}, { _id: false });
+
 const schema = new mongoose.Schema({
   member: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   type: { type: String, enum: ['text', 'poll'], default: 'text' },
@@ -35,6 +40,7 @@ const schema = new mongoose.Schema({
   replyTo: { type: replySchema, default: undefined },
   reactions: { type: Map, of: String, default: () => new Map() },
   readBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+  readReceipts: { type: [readReceiptSchema], default: [] },
   hiddenFor: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   deletedAt: Date,
   deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },

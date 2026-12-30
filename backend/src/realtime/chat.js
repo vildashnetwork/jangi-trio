@@ -283,13 +283,24 @@ export function attachChatRealtime(io, env, dependencies = {}) {
       if (!parsed.success) return { ok: false, error: 'Invalid read receipt.' };
       const messageIds = [...new Set(parsed.data)];
       if (!messageIds.length) return { ok: true };
+      const readAt = new Date();
       await chatMessages.updateMany({
         _id: { $in: messageIds },
         member: { $ne: user.id },
         deletedAt: null,
         hiddenFor: { $ne: user.id },
-      }, { $addToSet: { readBy: user.id } });
-      namespace.to(ROOM).emit('chat:read:update', { memberId: user.id, messageIds });
+        readBy: { $ne: user.id },
+      }, {
+        $addToSet: { readBy: user.id },
+        $push: { readReceipts: { memberId: user.id, readAt } },
+      });
+      namespace.to(ROOM).emit('chat:read:update', {
+        memberId: user.id,
+        memberName: user.name,
+        memberPicture: user.picture,
+        messageIds,
+        readAt,
+      });
       return { ok: true };
     }, 'Read receipts could not be updated.');
 
