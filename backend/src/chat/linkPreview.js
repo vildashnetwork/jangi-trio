@@ -178,7 +178,7 @@ function metadataValue(html, keys) {
   return '';
 }
 
-function parseMetadata(html, url) {
+export function parseMetadata(html, url) {
   const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '';
   const title = cleanText(metadataValue(html, ['og:title', 'twitter:title']) || titleTag, 180);
   const description = cleanText(metadataValue(html, ['og:description', 'twitter:description', 'description']), 320);

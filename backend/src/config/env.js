@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+const optionalConfigString = (schema) => z.preprocess(
+  (value) => typeof value === 'string' && !value.trim() ? undefined : value,
+  schema.optional(),
+);
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().default(4000),
@@ -17,7 +22,19 @@ const schema = z.object({
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().trim().min(1).optional(),
   ),
+  LIVEKIT_URL: optionalConfigString(z.string().url()),
+  LIVEKIT_API_KEY: optionalConfigString(z.string().trim().min(1)),
+  LIVEKIT_API_SECRET: optionalConfigString(z.string().trim().min(32)),
   CORS_ORIGIN: z.string().default('http://localhost:8081'),
+}).superRefine((config, context) => {
+  const liveKitSettings = [config.LIVEKIT_URL, config.LIVEKIT_API_KEY, config.LIVEKIT_API_SECRET];
+  if (liveKitSettings.some(Boolean) && !liveKitSettings.every(Boolean)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['LIVEKIT_URL'],
+      message: 'LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must be configured together.',
+    });
+  }
 });
 
 export const loadEnv = (source = process.env) => schema.parse(source);

@@ -6,6 +6,7 @@ import { Server as SocketServer } from 'socket.io';
 import { loadEnv } from './config/env.js';
 import { createApp } from './app.js';
 import { attachChatRealtime } from './realtime/chat.js';
+import { createChatCallSessions } from './chat/callSessions.js';
 import User from './models/User.js';
 import { ensureAdminJangiMemberships, ensureInitialAdmin } from './services/bootstrapAdmin.js';
 import { ensureJangiPlans } from './services/jangiPlans.js';
@@ -40,8 +41,9 @@ try {
   console.error('Initial Jangi payment schedule reconciliation failed:', error);
 }
 startJangiPaymentSchedule();
+const chatCallSessions = createChatCallSessions();
 startExpoPushReceiptPolling(env);
-const httpServer = createServer(createApp(env));
+const httpServer = createServer(createApp(env, { chatCallSessions }));
 const allowedOrigins = env.CORS_ORIGIN.split(',').map((value) => value.trim()).filter(Boolean);
 const io = new SocketServer(httpServer, {
   cors: {
@@ -51,7 +53,7 @@ const io = new SocketServer(httpServer, {
     },
   },
 });
-attachChatRealtime(io, env);
+attachChatRealtime(io, env, { chatCallSessions });
 httpServer.listen(env.PORT, env.HOST, () => {
   console.log(`API listening on http://${env.HOST}:${env.PORT}`);
   if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);

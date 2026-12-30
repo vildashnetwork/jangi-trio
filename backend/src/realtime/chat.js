@@ -29,6 +29,7 @@ export function attachChatRealtime(io, env, dependencies = {}) {
   const notifyChat = dependencies.notifyChat || ((message, sender, suppressedUserIds) => (
     sendChatPush({ message, sender, suppressedUserIds, env })
   ));
+  const chatCallSessions = dependencies.chatCallSessions;
   const loadUser = dependencies.loadChatUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   const onlineMembers = new Map();
@@ -72,6 +73,7 @@ export function attachChatRealtime(io, env, dependencies = {}) {
     socket.join(ROOM);
     socket.join(`member:${user.id}`);
     namespace.to(ROOM).emit('chat:presence', [...onlineMembers.values()].map(({ member }) => member));
+    socket.emit('chat:call:state', chatCallSessions?.getActive() || null);
 
     socket.on('chat:activity', (value) => {
       if (typeof value?.active !== 'boolean') return;
@@ -96,6 +98,60 @@ export function attachChatRealtime(io, env, dependencies = {}) {
         name: user.name,
         typing: value.typing,
       });
+    });
+
+    const acknowledgeCall = (acknowledge, result) => {
+      if (typeof acknowledge === 'function') acknowledge(result);
+    };
+    const publishCallState = () => {
+      namespace.to(ROOM).emit('chat:call:state', chatCallSessions?.getActive() || null);
+    };
+    const callsConfigured = Boolean(env.LIVEKIT_URL && env.LIVEKIT_API_KEY && env.LIVEKIT_API_SECRET && chatCallSessions);
+
+    socket.on('chat:call:start', (payload, acknowledge) => {
+      const ack = typeof payload === 'function' ? payload : acknowledge;
+      if (!callsConfigured) {
+        acknowledgeCall(ack, { ok: false, error: 'Group video calls are not configured on this server.' });
+        return;
+      }
+      try {
+        const call = chatCallSessions.start(user, socket.id);
+        publishCallState();
+        acknowledgeCall(ack, { ok: true, call });
+      } catch (error) {
+        acknowledgeCall(ack, { ok: false, error: error.message || 'Unable to start a group call.' });
+      }
+    });
+
+    socket.on('chat:call:join', (payload, acknowledge) => {
+      if (!callsConfigured) {
+        acknowledgeCall(acknowledge, { ok: false, error: 'Group video calls are not configured on this server.' });
+        return;
+      }
+      try {
+        const call = chatCallSessions.join(payload?.roomName, user, socket.id);
+        publishCallState();
+        acknowledgeCall(acknowledge, { ok: true, call });
+      } catch (error) {
+        acknowledgeCall(acknowledge, { ok: false, error: error.message || 'Unable to join the group call.' });
+      }
+    });
+
+    socket.on('chat:call:leave', (payload, acknowledge) => {
+      const call = chatCallSessions?.leave(payload?.roomName, user.id, socket.id) || null;
+      publishCallState();
+      acknowledgeCall(acknowledge, { ok: true, call });
+    });
+
+    socket.on('chat:call:end', (payload, acknowledge) => {
+      try {
+        if (!chatCallSessions) throw new Error('Group video calls are not configured on this server.');
+        chatCallSessions.end(payload?.roomName, user.id);
+        publishCallState();
+        acknowledgeCall(acknowledge, { ok: true, call: null });
+      } catch (error) {
+        acknowledgeCall(acknowledge, { ok: false, error: error.message || 'Unable to end the group call.' });
+      }
     });
 
     socket.on('chat:message', async (input, acknowledge) => {
@@ -305,6 +361,10 @@ export function attachChatRealtime(io, env, dependencies = {}) {
     }, 'Read receipts could not be updated.');
 
     socket.on('disconnect', () => {
+      if (chatCallSessions?.getActive()) {
+        chatCallSessions.disconnect(user.id, socket.id);
+        publishCallState();
+      }
       if (socket.data.isChatTyping) {
         socket.to(ROOM).emit('chat:typing:update', { userId: user.id, name: user.name, typing: false });
       }

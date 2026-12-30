@@ -8,10 +8,124 @@ import { createApp } from '../src/app.js';
 import { attachChatRealtime } from '../src/realtime/chat.js';
 import { chatMessageInputSchema } from '../src/schemas/chat.js';
 import { serializeChatMessage } from '../src/chat/serialize.js';
+import { getLinkPreview, LinkPreviewError, parseMetadata } from '../src/chat/linkPreview.js';
+import { createChatCallSessions } from '../src/chat/callSessions.js';
+import { createLiveKitParticipantToken } from '../src/chat/livekitToken.js';
 
 const secret = 'c'.repeat(32);
 const env = { NODE_ENV: 'test', CORS_ORIGIN: 'http://localhost:8081', JWT_ACCESS_SECRET: secret };
 const tokenFor = (id, type = 'access') => jwt.sign({ sub: id, type }, secret, { algorithm: 'HS256' });
+
+test('link preview metadata decodes Open Graph text and resolves relative images', () => {
+  const preview = parseMetadata(
+    '<meta property="og:title" content="Jangi &amp; friends"><meta property="og:description" content="A shared page"><meta property="og:image" content="/cover.jpg"><meta property="og:site_name" content="Jangi">',
+    new URL('https://example.com/posts/1'),
+  );
+  assert.deepEqual(preview, {
+    url: 'https://example.com/posts/1',
+    title: 'Jangi & friends',
+    description: 'A shared page',
+    image: 'https://example.com/cover.jpg',
+    siteName: 'Jangi',
+  });
+});
+
+test('link previews reject loopback targets without making a request', async () => {
+  await assert.rejects(getLinkPreview('http://127.0.0.1:8080/private'), LinkPreviewError);
+});
+
+test('link preview endpoint rejects malformed URLs', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const server = createApp(env, {
+    loadChatUser: async (id) => ({ _id: id, status: 'approved' }),
+  }).listen(0);
+
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/chat/link-preview`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokenFor(memberId)}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ url: 'not a URL' }),
+    });
+    assert.equal(response.status, 400);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test('group video call sessions enforce the three-member limit and hand off ownership', () => {
+  const calls = createChatCallSessions();
+  const first = { id: 'one', name: 'One' };
+  const second = { id: 'two', name: 'Two' };
+  const third = { id: 'three', name: 'Three' };
+  const fourth = { id: 'four', name: 'Four' };
+  const call = calls.start(first, 'socket-one');
+  calls.join(call.roomName, second, 'socket-two');
+  calls.join(call.roomName, third, 'socket-three');
+  assert.equal(calls.getActive().participants.length, 3);
+  assert.throws(() => calls.join(call.roomName, fourth, 'socket-four'), /maximum 3 participants/);
+  assert.equal(calls.getForMember(call.roomName, fourth.id), null);
+  const afterLeave = calls.leave(call.roomName, first.id, 'socket-one');
+  assert.equal(afterLeave.startedBy, second.id);
+  assert.equal(calls.end(call.roomName, second.id), null);
+});
+
+test('LiveKit participant tokens grant access only to their assigned room', async () => {
+  const token = await createLiveKitParticipantToken({
+    apiKey: 'test-key',
+    apiSecret: 's'.repeat(32),
+    roomName: 'jangi-test-room',
+    memberId: 'approved-member',
+    memberName: 'Ada',
+  });
+  const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+  assert.equal(claims.sub, 'approved-member');
+  assert.equal(claims.name, 'Ada');
+  assert.equal(claims.video.room, 'jangi-test-room');
+  assert.equal(claims.video.roomJoin, true);
+  assert.equal(claims.video.canPublish, true);
+  assert.equal(claims.video.canSubscribe, true);
+});
+
+test('LiveKit token endpoint only issues tokens to active call participants', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const callSessions = createChatCallSessions();
+  const call = callSessions.start({ id: memberId, name: 'Ada' }, 'socket-one');
+  const server = createApp({
+    ...env,
+    LIVEKIT_URL: 'wss://livekit.example.com',
+    LIVEKIT_API_KEY: 'test-key',
+    LIVEKIT_API_SECRET: 's'.repeat(32),
+  }, {
+    loadChatUser: async (id) => ({ _id: id, name: 'Ada', status: 'approved' }),
+    chatCallSessions: callSessions,
+    createLiveKitToken: async ({ memberId: id, roomName }) => `${id}:${roomName}`,
+  }).listen(0);
+
+  try {
+    const url = `http://localhost:${server.address().port}/api/chat/calls/token`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFor(memberId)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomName: call.roomName }),
+    });
+    const result = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(result.serverUrl, 'wss://livekit.example.com');
+    assert.equal(result.token, `${memberId}:${call.roomName}`);
+
+    const outsiderResponse = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenFor('bbbbbbbbbbbbbbbbbbbbbbbb')}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomName: call.roomName }),
+    });
+    assert.equal(outsiderResponse.status, 403);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
 
 test('chat messages require text or Cloudinary-hosted image/video media', () => {
   const parsed = chatMessageInputSchema.parse({

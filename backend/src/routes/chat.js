@@ -6,10 +6,14 @@ import { AppError } from '../middleware/errors.js';
 import { chatMessageIdSchema } from '../schemas/chat.js';
 import { serializeChatMessage } from '../chat/serialize.js';
 import { getLinkPreview, LinkPreviewError } from '../chat/linkPreview.js';
+import { createLiveKitParticipantToken } from '../chat/livekitToken.js';
 
 const PAGE_SIZE = 50;
 const linkPreviewInputSchema = z.object({
   url: z.string().url().max(2048),
+}).strict();
+const callTokenInputSchema = z.object({
+  roomName: z.string().min(1).max(80),
 }).strict();
 
 export function createChatRouter(env, dependencies = {}) {
@@ -43,6 +47,28 @@ export function createChatRouter(env, dependencies = {}) {
       if (previewError instanceof LinkPreviewError) throw new AppError(previewError.statusCode, previewError.message);
       throw new AppError(502, 'The link preview could not be fetched.');
     }
+  });
+
+  router.post('/calls/token', async (req, res) => {
+    const parsed = callTokenInputSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    if (!env.LIVEKIT_URL || !env.LIVEKIT_API_KEY || !env.LIVEKIT_API_SECRET || !dependencies.chatCallSessions) {
+      throw new AppError(503, 'Group video calls are not configured on this server.');
+    }
+
+    const memberId = String(req.user._id || req.user.id);
+    const call = dependencies.chatCallSessions.getForMember(parsed.data.roomName, memberId);
+    if (!call) throw new AppError(403, 'Join the active group call before requesting a video token.');
+
+    const createToken = dependencies.createLiveKitToken || createLiveKitParticipantToken;
+    const token = await createToken({
+      apiKey: env.LIVEKIT_API_KEY,
+      apiSecret: env.LIVEKIT_API_SECRET,
+      roomName: call.roomName,
+      memberId,
+      memberName: req.user.name || 'Jangi member',
+    });
+    res.json({ serverUrl: env.LIVEKIT_URL, token, call });
   });
 
   router.get('/messages', async (req, res) => {
