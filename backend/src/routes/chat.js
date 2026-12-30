@@ -1,0 +1,54 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import ChatMessage from '../models/ChatMessage.js';
+import { requireAuth } from '../middleware/auth.js';
+import { AppError } from '../middleware/errors.js';
+
+const PAGE_SIZE = 50;
+
+export function createChatRouter(env, dependencies = {}) {
+  const router = Router();
+  const chatMessages = dependencies.chatMessages || ChatMessage;
+  const loadUser = dependencies.loadChatUser
+    || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
+  const loadMembers = dependencies.loadChatMembers || (async () => {
+    const { default: User } = await import('../models/User.js');
+    return User.find({ status: 'approved' }).select('name picture').sort({ name: 1 }).lean();
+  });
+  router.use(requireAuth(env.JWT_ACCESS_SECRET, loadUser));
+
+  router.get('/members', async (_req, res) => {
+    const members = await loadMembers();
+    res.json({
+      members: members.map((member) => ({
+        id: String(member._id || member.id),
+        name: member.name || 'Jangi member',
+        picture: member.picture || null,
+      })),
+    });
+  });
+
+  router.get('/messages', async (req, res) => {
+    const filter = {};
+    if (req.query.before !== undefined) {
+      const parsed = z.string().regex(/^[\da-f]{24}$/i, 'Invalid chat cursor').safeParse(req.query.before);
+      if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+      filter._id = { $lt: parsed.data };
+    }
+
+    const records = await chatMessages.find(filter)
+      .sort({ _id: -1 })
+      .limit(PAGE_SIZE + 1)
+      .populate('member', 'name picture')
+      .lean();
+    const hasMore = records.length > PAGE_SIZE;
+    const messages = records.slice(0, PAGE_SIZE).reverse();
+    res.json({
+      messages,
+      hasMore,
+      nextCursor: hasMore ? String(records[PAGE_SIZE - 1]._id) : null,
+    });
+  });
+
+  return router;
+}

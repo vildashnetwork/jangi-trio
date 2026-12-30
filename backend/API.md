@@ -21,7 +21,8 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 - Savings: `GET /savings/dashboard`, `POST /savings/transactions`, `GET /savings/admin`, `POST /savings/transactions/:id/review`, `POST /savings/payouts`, `/savings/assistance`, `/savings/assistance/:id/review`
 - Ballots: `/ballots`, `/ballots/:id/conduct`, `/ballots/:id/publish`, `/ballots/:id/lock`
 - Payouts: `/payouts`, `/payouts/:id/confirm-receipt`, `/payouts/:id/disburse`
-- Gallery: `GET /gallery?before=<postId>`, `POST /gallery`
+- Gallery: `GET /gallery?before=<postId>`, `POST /gallery`, `PATCH|DELETE /gallery/:postId`
+- Community chat: `GET /chat/members`, `GET /chat/messages?before=<messageId>`
 - Meetings: `/meetings`, `PATCH /meetings/:id/minutes`
 - Announcements: `/announcements`
 - Notifications: `/notifications`, `/notifications/:id/read`
@@ -57,7 +58,8 @@ Protected routes require `Authorization: Bearer <accessToken>`.
 
 - Monetary values are integer FCFA amounts.
 - Contribution verification requires `payments:verify`; an administrator who is also a Jangi member may verify their own contribution.
-- Gallery posts are available to all approved members. Authenticated members can post albums of up to 10 Cloudinary-hosted images/videos with an optional caption and soundtrack; old single-media posts remain supported. Albums are returned newest-first in pages of 24.
+- Gallery posts are available to all approved members. Authenticated members can post albums of up to 10 Cloudinary-hosted images/videos with an optional caption and soundtrack; owners can edit an album's caption/media or delete the album. Old single-media posts remain supported. Albums are returned newest-first in pages of 24.
+- The member lounge is one shared group chat for approved members. `GET /chat/members` returns the approved-member directory with public profile fields only. `GET /chat/messages` returns up to 50 messages in chronological order; use the returned `nextCursor` as `before` to load older messages. The Socket.IO `/chat` namespace requires an access token in the connection `auth` object. Clients emit `chat:message` (up to 2,000 text characters and five Cloudinary images/videos) and `chat:typing`; the server broadcasts `chat:message:new`, `chat:presence`, and `chat:typing:update`. Online presence includes public member IDs, names, and profile pictures only.
 - Members submit savings deposits through `POST /savings/transactions`; submissions remain pending and do not increase the balance until an administrator with `savings:manage` confirms them through `/savings/transactions/:id/review`.
 - Administrators with `savings:manage` can monitor approved members at `GET /savings/admin` and record a savings payout through `POST /savings/payouts`. The payout must not exceed the member’s available balance and is debited atomically when recorded.
 - Assistance approvals require `assistance:review`.

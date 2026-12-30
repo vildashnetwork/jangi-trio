@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import jwt from 'jsonwebtoken';
+import { Server as SocketServer } from 'socket.io';
+import { io as connectSocket } from 'socket.io-client';
+import { createApp } from '../src/app.js';
+import { attachChatRealtime } from '../src/realtime/chat.js';
+import { chatMessageInputSchema } from '../src/schemas/chat.js';
+
+const secret = 'c'.repeat(32);
+const env = { NODE_ENV: 'test', CORS_ORIGIN: 'http://localhost:8081', JWT_ACCESS_SECRET: secret };
+const tokenFor = (id, type = 'access') => jwt.sign({ sub: id, type }, secret, { algorithm: 'HS256' });
+
+test('chat messages require text or Cloudinary-hosted image/video media', () => {
+  const parsed = chatMessageInputSchema.parse({
+    text: '  Hello everyone  ',
+    media: [{ mediaUrl: 'https://res.cloudinary.com/demo/image/upload/one.jpg', mediaType: 'image' }],
+  });
+  assert.equal(parsed.text, 'Hello everyone');
+  assert.equal(parsed.media.length, 1);
+  assert.equal(chatMessageInputSchema.safeParse({ text: '  ' }).success, false);
+  assert.equal(chatMessageInputSchema.safeParse({ text: 'hello', media: [{ mediaUrl: 'https://example.com/image.jpg', mediaType: 'image' }] }).success, false);
+  assert.equal(chatMessageInputSchema.safeParse({
+    media: Array.from({ length: 6 }, (_, index) => ({
+      mediaUrl: `https://res.cloudinary.com/demo/image/upload/${index}.jpg`,
+      mediaType: 'image',
+    })),
+  }).success, false);
+  assert.equal(chatMessageInputSchema.safeParse({ text: 'x'.repeat(2001) }).success, false);
+});
+
+test('chat history is paged newest-first by cursor and returned chronologically', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const entries = Array.from({ length: 52 }, (_, index) => ({
+    _id: String(index + 1).padStart(24, '0'),
+    member: { _id: memberId, name: 'Member', picture: null },
+    text: `Message ${index + 1}`,
+    media: [],
+    createdAt: new Date(index * 1000).toISOString(),
+  }));
+  const server = createApp(env, {
+    loadChatUser: async (id) => ({ _id: id, status: 'approved' }),
+    chatMessages: {
+      find(filter) {
+        let found = entries.filter((entry) => !filter._id || entry._id < filter._id.$lt);
+        let limit = found.length;
+        return {
+          sort() { found = found.sort((a, b) => b._id.localeCompare(a._id)); return this; },
+          limit(value) { limit = value; return this; },
+          populate() { return this; },
+          lean: async () => found.slice(0, limit),
+        };
+      },
+    },
+  }).listen(0);
+
+  try {
+    const url = `http://localhost:${server.address().port}/api/chat/messages`;
+    const headers = { Authorization: `Bearer ${tokenFor(memberId)}` };
+    const first = await fetch(url, { headers });
+    const firstPage = await first.json();
+    assert.equal(first.status, 200);
+    assert.equal(firstPage.messages.length, 50);
+    assert.equal(firstPage.messages[0].text, 'Message 3');
+    assert.equal(firstPage.messages[49].text, 'Message 52');
+    assert.equal(firstPage.hasMore, true);
+
+    const second = await fetch(`${url}?before=${firstPage.nextCursor}`, { headers });
+    const secondPage = await second.json();
+    assert.equal(secondPage.messages.length, 2);
+    assert.equal(secondPage.messages[0].text, 'Message 1');
+    assert.equal(secondPage.messages[1].text, 'Message 2');
+    assert.equal(secondPage.hasMore, false);
+
+    const invalidCursor = await fetch(`${url}?before=invalid`, { headers });
+    assert.equal(invalidCursor.status, 400);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test('chat member directory exposes approved members without private account data', async () => {
+  const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const server = createApp(env, {
+    loadChatUser: async (id) => ({ _id: id, status: 'approved' }),
+    loadChatMembers: async () => [{ _id: memberId, name: 'Ada', picture: 'https://example.com/ada.jpg', email: 'ada@example.com' }],
+  }).listen(0);
+
+  try {
+    const response = await fetch(`http://localhost:${server.address().port}/api/chat/members`, {
+      headers: { Authorization: `Bearer ${tokenFor(memberId)}` },
+    });
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(body.members, [{ id: memberId, name: 'Ada', picture: 'https://example.com/ada.jpg' }]);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test('Socket.IO chat requires approved access tokens and broadcasts messages and presence', async () => {
+  const users = new Map([
+    ['aaaaaaaaaaaaaaaaaaaaaaaa', { _id: 'aaaaaaaaaaaaaaaaaaaaaaaa', name: 'Ada', email: 'ada@example.com', status: 'approved' }],
+    ['bbbbbbbbbbbbbbbbbbbbbbbb', { _id: 'bbbbbbbbbbbbbbbbbbbbbbbb', name: 'Bea', email: 'bea@example.com', status: 'approved' }],
+    ['cccccccccccccccccccccccc', { _id: 'cccccccccccccccccccccccc', name: 'Pending', status: 'pending' }],
+  ]);
+  let messageNumber = 0;
+  const httpServer = createServer();
+  const io = new SocketServer(httpServer);
+  attachChatRealtime(io, env, {
+    loadChatUser: async (id) => users.get(id),
+    chatMessages: {
+      async create(input) {
+        const member = users.get(input.member);
+        const record = {
+          _id: String(++messageNumber).padStart(24, '0'),
+          member: { _id: member._id, name: member.name, picture: null },
+          text: input.text,
+          media: input.media,
+          createdAt: new Date().toISOString(),
+          toObject() { return { ...this }; },
+          async populate() { return this; },
+        };
+        return record;
+      },
+    },
+  });
+  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${httpServer.address().port}/chat`;
+  const clients = [];
+
+  function makeClient(token) {
+    const client = connectSocket(url, { autoConnect: false, auth: { token }, transports: ['websocket'], reconnection: false });
+    clients.push(client);
+    return client;
+  }
+
+  function eventOnce(client, event) {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${event}`)), 3000);
+      client.once(event, (value) => { clearTimeout(timeout); resolve(value); });
+    });
+  }
+
+  try {
+    const pending = makeClient(tokenFor('cccccccccccccccccccccccc'));
+    const rejected = eventOnce(pending, 'connect_error');
+    pending.connect();
+    assert.match((await rejected).message, /Membership not approved/);
+    pending.disconnect();
+
+    const invalid = makeClient(tokenFor('aaaaaaaaaaaaaaaaaaaaaaaa', 'refresh'));
+    const invalidRejected = eventOnce(invalid, 'connect_error');
+    invalid.connect();
+    assert.match((await invalidRejected).message, /Authentication required/);
+    invalid.disconnect();
+
+    const ada = makeClient(tokenFor('aaaaaaaaaaaaaaaaaaaaaaaa'));
+    const adaConnect = eventOnce(ada, 'connect');
+    const adaPresence = eventOnce(ada, 'chat:presence');
+    ada.connect();
+    await Promise.all([adaConnect, adaPresence]);
+
+    const bea = makeClient(tokenFor('bbbbbbbbbbbbbbbbbbbbbbbb'));
+    const beaConnect = eventOnce(bea, 'connect');
+    const beaPresence = eventOnce(bea, 'chat:presence');
+    const adaPresenceUpdate = eventOnce(ada, 'chat:presence');
+    bea.connect();
+    const [, beaMembers, adaMembers] = await Promise.all([beaConnect, beaPresence, adaPresenceUpdate]);
+    assert.deepEqual(beaMembers.map((member) => member.name).sort(), ['Ada', 'Bea']);
+    assert.deepEqual(adaMembers.map((member) => member.name).sort(), ['Ada', 'Bea']);
+    assert.equal(Object.hasOwn(beaMembers[0], 'email'), false);
+
+    const typing = eventOnce(bea, 'chat:typing:update');
+    ada.emit('chat:typing', { typing: true });
+    assert.equal((await typing).name, 'Ada');
+
+    const broadcast = eventOnce(bea, 'chat:message:new');
+    const acknowledgement = new Promise((resolve) => {
+      ada.emit('chat:message', {
+        text: 'Good morning, everyone!',
+        media: [{ mediaUrl: 'https://res.cloudinary.com/demo/image/upload/photo.jpg', mediaType: 'image' }],
+      }, resolve);
+    });
+    const [message, ack] = await Promise.all([broadcast, acknowledgement]);
+    assert.equal(ack.ok, true);
+    assert.equal(message.text, 'Good morning, everyone!');
+    assert.equal(message.member.name, 'Ada');
+    assert.equal(message.media[0].mediaType, 'image');
+    assert.equal(Object.hasOwn(message.member, 'email'), false);
+  } finally {
+    clients.forEach((client) => client.disconnect());
+    await new Promise((resolve) => io.close(resolve));
+  }
+});

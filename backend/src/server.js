@@ -1,8 +1,11 @@
 import 'dotenv/config';
 import dns from 'node:dns';
+import { createServer } from 'node:http';
 import mongoose from 'mongoose';
+import { Server as SocketServer } from 'socket.io';
 import { loadEnv } from './config/env.js';
 import { createApp } from './app.js';
+import { attachChatRealtime } from './realtime/chat.js';
 import User from './models/User.js';
 import { ensureAdminJangiMemberships, ensureInitialAdmin } from './services/bootstrapAdmin.js';
 import { ensureJangiPlans } from './services/jangiPlans.js';
@@ -36,7 +39,18 @@ try {
   console.error('Initial Jangi payment schedule reconciliation failed:', error);
 }
 startJangiPaymentSchedule();
-createApp(env).listen(env.PORT, env.HOST, () => {
+const httpServer = createServer(createApp(env));
+const allowedOrigins = env.CORS_ORIGIN.split(',').map((value) => value.trim()).filter(Boolean);
+const io = new SocketServer(httpServer, {
+  cors: {
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) return callback(null, true);
+      callback(new Error('Origin not allowed by CORS'));
+    },
+  },
+});
+attachChatRealtime(io, env);
+httpServer.listen(env.PORT, env.HOST, () => {
   console.log(`API listening on http://${env.HOST}:${env.PORT}`);
   if (env.NODE_ENV === 'production') startRenderKeepAlive(env.RENDER_EXTERNAL_URL);
 });
