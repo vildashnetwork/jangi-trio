@@ -1,6 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import jwt from 'jsonwebtoken';
+import { createApp } from '../src/app.js';
 import { notifyChatMembers, sendExpoPushBatch } from '../src/services/expoPush.js';
+import { loadEnv } from '../src/config/env.js';
+
+const secret = 'p'.repeat(32);
+const env = { NODE_ENV: 'test', CORS_ORIGIN: 'http://localhost:8081', JWT_ACCESS_SECRET: secret };
+const memberId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const authHeader = { Authorization: `Bearer ${jwt.sign({ sub: memberId, type: 'access' }, secret, { algorithm: 'HS256' })}` };
+
+test('Expo Push access token remains optional when unset or blank', () => {
+  const base = { MONGODB_URI: 'mongodb://localhost/jangi', JWT_ACCESS_SECRET: secret };
+  assert.equal(loadEnv({ ...base }).EXPO_ACCESS_TOKEN, undefined);
+  assert.equal(loadEnv({ ...base, EXPO_ACCESS_TOKEN: '' }).EXPO_ACCESS_TOKEN, undefined);
+});
 
 test('Expo push sends an authenticated ticket request and rejects invalid batch sizes', async () => {
   let request;
@@ -99,4 +114,56 @@ test('permanent Expo API errors are not retried', async () => {
     },
   }), /Invalid access token/);
   assert.equal(calls, 1);
+});
+
+test('authenticated members can register, test, and remove their Expo push token', async () => {
+  let registeredDevice;
+  const pushDevices = {
+    async findOneAndUpdate(filter, update) {
+      registeredDevice = { ...update.$set, token: filter.token };
+    },
+    find() {
+      return {
+        select() { return this; },
+        async lean() { return registeredDevice ? [{ token: registeredDevice.token }] : []; },
+      };
+    },
+    async deleteOne(filter) {
+      if (registeredDevice?.token === filter.token) registeredDevice = null;
+    },
+  };
+  const server = createApp(env, {
+    loadOperationsUser: async (id) => ({ _id: id, status: 'approved' }),
+    pushDevices,
+    sendExpoPushBatch: async (messages) => messages.map((_message, index) => ({ status: 'ok', id: `ticket-${index}` })),
+  }).listen(0);
+
+  try {
+    const url = `http://localhost:${server.address().port}/api/notifications/push-token`;
+    const register = await fetch(url, {
+      method: 'PUT',
+      headers: { ...authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'ExpoPushToken[test-device]', platform: 'android' }),
+    });
+    assert.equal(register.status, 200);
+    assert.deepEqual(await register.json(), { registered: true });
+
+    const testPush = await fetch(`http://localhost:${server.address().port}/api/notifications/push-test`, {
+      method: 'POST',
+      headers: { ...authHeader, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(testPush.status, 200);
+    assert.deepEqual(await testPush.json(), { accepted: 1, failures: [] });
+
+    const remove = await fetch(url, {
+      method: 'DELETE',
+      headers: { ...authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'ExpoPushToken[test-device]' }),
+    });
+    assert.equal(remove.status, 204);
+    assert.equal(registeredDevice, null);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });

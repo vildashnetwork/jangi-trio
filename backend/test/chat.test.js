@@ -28,6 +28,14 @@ test('chat messages require text or Cloudinary-hosted image/video media', () => 
     })),
   }).success, false);
   assert.equal(chatMessageInputSchema.safeParse({ text: 'x'.repeat(2001) }).success, false);
+  assert.equal(chatMessageInputSchema.safeParse({
+    type: 'poll',
+    poll: { question: 'Choose a time', options: ['Morning', 'Evening'], allowMultiple: false },
+  }).success, true);
+  assert.equal(chatMessageInputSchema.safeParse({
+    type: 'poll',
+    poll: { question: 'Choose a time', options: ['Morning', 'morning'] },
+  }).success, false);
 });
 
 test('chat history is paged newest-first by cursor and returned chronologically', async () => {
@@ -106,26 +114,86 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     ['cccccccccccccccccccccccc', { _id: 'cccccccccccccccccccccccc', name: 'Pending', status: 'pending' }],
   ]);
   let messageNumber = 0;
+  const storedMessages = new Map();
+  const parentForPath = (record, parts) => parts.reduce((target, key) => (
+    target instanceof Map ? target.get(key) : target?.[key]
+  ), record);
+  const applyUpdate = (record, update) => {
+    for (const [path, value] of Object.entries(update.$set || {})) {
+      const parts = path.split('.');
+      const key = parts.pop();
+      const target = parentForPath(record, parts);
+      if (target instanceof Map) target.set(key, value);
+      else target[key] = value;
+    }
+    for (const path of Object.keys(update.$unset || {})) {
+      const parts = path.split('.');
+      const key = parts.pop();
+      const target = parentForPath(record, parts);
+      if (target instanceof Map) target.delete(key);
+      else if (target) delete target[key];
+    }
+    for (const [path, value] of Object.entries(update.$addToSet || {})) {
+      const list = path.split('.').reduce((target, key) => target[key], record);
+      if (!list.includes(value)) list.push(value);
+    }
+  };
+  const matches = (record, filter) => Boolean(record)
+    && (!filter._id || record._id === filter._id)
+    && (!filter.type || record.type === filter.type)
+    && (!filter.member || record.member._id === filter.member)
+    && (!filter['poll.closedAt'] || !record.poll?.closedAt)
+    && (!filter.deletedAt || !record.deletedAt)
+    && (!filter.hiddenFor || !record.hiddenFor.includes(filter.hiddenFor.$ne));
+  const fakeChatMessages = {
+    async create(input) {
+      const member = users.get(input.member);
+      const record = {
+        ...input,
+        _id: String(++messageNumber).padStart(24, '0'),
+        member: { _id: member._id, name: member.name, picture: null },
+        poll: input.poll ? { ...input.poll, votes: new Map() } : undefined,
+        reactions: new Map(),
+        readBy: input.readBy || [],
+        hiddenFor: [],
+        media: input.media || [],
+        createdAt: new Date().toISOString(),
+        toObject() { return { ...this }; },
+        async populate() { return this; },
+        async save() { return this; },
+      };
+      storedMessages.set(record._id, record);
+      return record;
+    },
+    async findOne(filter) {
+      return [...storedMessages.values()].find((record) => matches(record, filter)) || null;
+    },
+    async findById(id) { return storedMessages.get(id) || null; },
+    async updateOne(filter, update) {
+      const record = [...storedMessages.values()].find((item) => matches(item, filter));
+      if (!record) return { matchedCount: 0 };
+      applyUpdate(record, update);
+      return { matchedCount: 1 };
+    },
+    async updateMany(filter, update) {
+      for (const record of storedMessages.values()) if (matches(record, filter)) applyUpdate(record, update);
+    },
+    findOneAndUpdate(filter, update) {
+      const record = [...storedMessages.values()].find((item) => matches(item, filter));
+      return {
+        async populate() {
+          if (record) applyUpdate(record, update);
+          return record || null;
+        },
+      };
+    },
+  };
   const httpServer = createServer();
   const io = new SocketServer(httpServer);
   attachChatRealtime(io, env, {
     loadChatUser: async (id) => users.get(id),
     notifyChat: async () => {},
-    chatMessages: {
-      async create(input) {
-        const member = users.get(input.member);
-        const record = {
-          _id: String(++messageNumber).padStart(24, '0'),
-          member: { _id: member._id, name: member.name, picture: null },
-          text: input.text,
-          media: input.media,
-          createdAt: new Date().toISOString(),
-          toObject() { return { ...this }; },
-          async populate() { return this; },
-        };
-        return record;
-      },
-    },
+    chatMessages: fakeChatMessages,
   });
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}/chat`;
@@ -190,6 +258,32 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     assert.equal(message.member.name, 'Ada');
     assert.equal(message.media[0].mediaType, 'image');
     assert.equal(Object.hasOwn(message.member, 'email'), false);
+
+    const pollBroadcast = eventOnce(bea, 'chat:message:new');
+    const pollAck = new Promise((resolve) => {
+      ada.emit('chat:message', {
+        type: 'poll',
+        poll: { question: 'When should we meet?', options: ['Saturday', 'Sunday'], allowMultiple: false },
+      }, resolve);
+    });
+    const [pollMessage, pollResponse] = await Promise.all([pollBroadcast, pollAck]);
+    assert.equal(pollResponse.ok, true);
+    assert.equal(pollMessage.type, 'poll');
+    assert.equal(pollMessage.poll.options.length, 2);
+
+    const voteUpdate = eventOnce(ada, 'chat:message:update');
+    const voteResponse = new Promise((resolve) => {
+      bea.emit('chat:poll:vote', { messageId: pollMessage._id, optionIds: [pollMessage.poll.options[0].id] }, resolve);
+    });
+    const [updatedPoll, voteAck] = await Promise.all([voteUpdate, voteResponse]);
+    assert.equal(voteAck.ok, true);
+    assert.deepEqual(updatedPoll.poll.votes['bbbbbbbbbbbbbbbbbbbbbbbb'], [pollMessage.poll.options[0].id]);
+
+    const forbiddenDeletion = await new Promise((resolve) => {
+      bea.emit('chat:delete-for-everyone', { messageId: pollMessage._id }, resolve);
+    });
+    assert.equal(forbiddenDeletion.ok, false);
+    assert.match(forbiddenDeletion.error, /sender or a Jangi administrator/);
   } finally {
     clients.forEach((client) => client.disconnect());
     await new Promise((resolve) => io.close(resolve));

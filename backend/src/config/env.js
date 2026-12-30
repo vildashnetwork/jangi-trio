@@ -13,7 +13,10 @@ const schema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().default(''),
   GOOGLE_REDIRECT_URI: z.string().default('https://jangi-trio.onrender.com/api/google/callback'),
   GOOGLE_APP_REDIRECT_URI: z.string().default('jangi://auth/callback'),
-  EXPO_ACCESS_TOKEN: z.string().trim().min(1).optional(),
+  EXPO_ACCESS_TOKEN: z.preprocess(
+    (value) => typeof value === 'string' && !value.trim() ? undefined : value,
+    z.string().trim().min(1).optional(),
+  ),
   CORS_ORIGIN: z.string().default('http://localhost:8081'),
 });
 
