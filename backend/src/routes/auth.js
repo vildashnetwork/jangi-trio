@@ -33,9 +33,19 @@ const emailPasswordSchema = z.object({
   currentPassword: z.string().max(128).optional(),
   newPassword: z.string().min(8).max(128),
 });
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(254),
+});
+const resetPasswordSchema = z.object({
+  token: z.string().regex(/^[a-f0-9]{64}$/),
+  newPassword: z.string().min(8).max(128),
+});
 const scrypt = promisify(crypto.scrypt);
 const passwordKeyLength = 64;
 const dummyPasswordHash = `scrypt$16384$8$1$${Buffer.alloc(16).toString('base64url')}$${Buffer.alloc(passwordKeyLength).toString('base64url')}`;
+const passwordResetResponse = {
+  message: 'If an account exists for that email, password reset instructions will be sent.',
+};
 
 async function hashPassword(password) {
   const salt = crypto.randomBytes(16);
@@ -51,6 +61,35 @@ async function verifyPassword(password, encodedHash) {
   if (salt.length !== 16 || expected.length !== passwordKeyLength) return false;
   const actual = await scrypt(password, salt, passwordKeyLength, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
   return crypto.timingSafeEqual(actual, expected);
+}
+
+function escapeHtml(value) {
+  return value.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]);
+}
+
+async function sendPasswordResetEmail(fetchImpl, env, email, resetUrl) {
+  const response = await fetchImpl('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'api-key': env.BREVO_API_KEY,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      sender: { name: env.BREVO_SENDER_NAME, email: env.BREVO_SENDER_EMAIL },
+      to: [{ email }],
+      subject: 'Reset your Trio Jangi password',
+      textContent: `Use this link to reset your password. It expires in one hour: ${resetUrl}`,
+      htmlContent: `<p>Use the link below to reset your Trio Jangi password. It expires in one hour.</p><p><a href="${escapeHtml(resetUrl)}">Reset password</a></p>`,
+    }),
+  });
+  if (!response.ok) throw new Error(`Brevo email request failed with status ${response.status}`);
 }
 
 function isAllowedAppRedirect(uri, configuredUri) {
@@ -81,6 +120,7 @@ export function createAuthRouter(env, {
   memberships = Membership,
   bootstrapAdmins = BootstrapAdmin,
   plans = JangiPlan,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   const router = Router();
   const emailAuthLimiter = rateLimit({
@@ -90,6 +130,13 @@ export function createAuthRouter(env, {
     legacyHeaders: false,
     keyGenerator: (req) => typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : 'invalid-email',
     handler: (_req, res) => res.status(429).json({ error: 'Too many email sign-in attempts. Try again later.' }),
+  });
+  const passwordResetLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => res.status(429).json({ error: 'Too many password reset requests. Try again later.' }),
   });
   const google = new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined, env.GOOGLE_CLIENT_SECRET || undefined, env.GOOGLE_REDIRECT_URI);
   const refreshSecret = env.JWT_REFRESH_SECRET || env.JWT_ACCESS_SECRET;
@@ -107,8 +154,8 @@ export function createAuthRouter(env, {
     hasPassword: Boolean(user.passwordHash),
   });
   const issueTokens = (user) => ({
-    accessToken: jwt.sign({ sub: String(user._id), type: 'access' }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' }),
-    refreshToken: jwt.sign({ sub: String(user._id), type: 'refresh' }, refreshSecret, { expiresIn: '30d', algorithm: 'HS256' }),
+    accessToken: jwt.sign({ sub: String(user._id), type: 'access', ver: user.authVersion ?? 0 }, env.JWT_ACCESS_SECRET, { expiresIn: '15m', algorithm: 'HS256' }),
+    refreshToken: jwt.sign({ sub: String(user._id), type: 'refresh', ver: user.authVersion ?? 0 }, refreshSecret, { expiresIn: '30d', algorithm: 'HS256' }),
   });
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => users.findById(id).select('+passwordHash'));
 
@@ -213,6 +260,46 @@ export function createAuthRouter(env, {
       });
     }
     res.json({ user: userSummary, ...issueTokens(user) });
+  });
+
+  router.post('/email/forgot-password', passwordResetLimiter, async (req, res) => {
+    if (!env.BREVO_API_KEY) throw new AppError(503, 'Password reset email is not configured');
+    const parsed = forgotPasswordSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'Enter a valid email address');
+    const user = await users.findOne({ email: parsed.data.email });
+    if (user) {
+      const token = crypto.randomBytes(32).toString('hex');
+      user.passwordResetTokenHash = hash(token);
+      user.passwordResetExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
+      await user.save();
+
+      const resetUrl = new URL(env.PASSWORD_RESET_URL || 'jangi://password-reset');
+      resetUrl.searchParams.set('token', token);
+      try {
+        await sendPasswordResetEmail(fetchImpl, env, user.email, resetUrl.toString());
+      } catch (error) {
+        if (req.log?.error) req.log.error({ err: error, userId: String(user._id) }, 'Password reset email delivery failed');
+        else console.error('Password reset email delivery failed:', error);
+      }
+    }
+    res.status(202).json(passwordResetResponse);
+  });
+
+  router.post('/email/reset-password', passwordResetLimiter, async (req, res) => {
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, 'Reset link is invalid or has expired');
+    const user = await users.findOne({
+      passwordResetTokenHash: hash(parsed.data.token),
+      passwordResetExpiresAt: { $gt: new Date() },
+    }).select('+passwordResetTokenHash +passwordResetExpiresAt');
+    if (!user) throw new AppError(400, 'Reset link is invalid or has expired');
+
+    user.passwordHash = await hashPassword(parsed.data.newPassword);
+    user.passwordResetTokenHash = undefined;
+    user.passwordResetExpiresAt = undefined;
+    user.authVersion = (user.authVersion ?? 0) + 1;
+    await user.save();
+    res.json({ message: 'Password reset. Sign in with your new password.' });
   });
 
   router.put('/email/password', requireAuth(env.JWT_ACCESS_SECRET, (id) => users.findById(id)), async (req, res) => {
@@ -347,6 +434,7 @@ export function createAuthRouter(env, {
     if (payload.type !== 'refresh') throw new AppError(401, 'Invalid refresh token');
     const user = await users.findById(payload.sub);
     if (!user || user.status !== 'approved') throw new AppError(403, 'Membership not approved');
+    if ((payload.ver ?? 0) !== (user.authVersion ?? 0)) throw new AppError(401, 'Invalid refresh token');
     res.json(issueTokens(user));
   });
 

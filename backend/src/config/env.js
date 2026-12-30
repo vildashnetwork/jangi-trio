@@ -18,6 +18,10 @@ const schema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().default(''),
   GOOGLE_REDIRECT_URI: z.string().default('https://jangi-trio.onrender.com/api/google/callback'),
   GOOGLE_APP_REDIRECT_URI: z.string().default('jangi://auth/callback'),
+  BREVO_API_KEY: optionalConfigString(z.string().trim().min(1)),
+  BREVO_SENDER_EMAIL: z.string().email().default('wicikimedia@gmail.com'),
+  BREVO_SENDER_NAME: z.string().trim().min(1).default('Trio Jangi'),
+  PASSWORD_RESET_URL: z.string().trim().min(1).default('jangi://password-reset'),
   EXPO_ACCESS_TOKEN: z.preprocess(
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().trim().min(1).optional(),

@@ -13,6 +13,7 @@ export const requireAuth = (secret, loadUser) => async (req, _res, next) => {
   }
   const user = await loadUser(payload.sub);
   if (!user || user.status !== 'approved') throw new AppError(403, 'Membership not approved');
+  if ((payload.ver ?? 0) !== (user.authVersion ?? 0)) throw new AppError(401, 'Authentication required');
   req.user = user;
   next();
 };
