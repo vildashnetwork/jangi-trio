@@ -11,10 +11,24 @@ import { serializeChatMessage } from '../src/chat/serialize.js';
 import { getLinkPreview, LinkPreviewError, parseMetadata } from '../src/chat/linkPreview.js';
 import { createChatCallSessions } from '../src/chat/callSessions.js';
 import { createLiveKitParticipantToken } from '../src/chat/livekitToken.js';
+import { loadEnv } from '../src/config/env.js';
 
 const secret = 'c'.repeat(32);
 const env = { NODE_ENV: 'test', CORS_ORIGIN: 'http://localhost:8081', JWT_ACCESS_SECRET: secret };
 const tokenFor = (id, type = 'access') => jwt.sign({ sub: id, type }, secret, { algorithm: 'HS256' });
+
+test('LiveKit environment settings are optional but must be configured as a complete set', () => {
+  const base = { MONGODB_URI: 'mongodb://localhost/jangi', JWT_ACCESS_SECRET: secret };
+  assert.equal(loadEnv(base).LIVEKIT_URL, undefined);
+  assert.throws(() => loadEnv({ ...base, LIVEKIT_URL: 'wss://livekit.example.com' }), /must be configured together/);
+  const configured = loadEnv({
+    ...base,
+    LIVEKIT_URL: 'wss://livekit.example.com',
+    LIVEKIT_API_KEY: 'test-key',
+    LIVEKIT_API_SECRET: 's'.repeat(32),
+  });
+  assert.equal(configured.LIVEKIT_URL, 'wss://livekit.example.com');
+});
 
 test('link preview metadata decodes Open Graph text and resolves relative images', () => {
   const preview = parseMetadata(
@@ -396,10 +410,17 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
   };
   const httpServer = createServer();
   const io = new SocketServer(httpServer);
-  attachChatRealtime(io, env, {
+  const chatCallSessions = createChatCallSessions();
+  attachChatRealtime(io, {
+    ...env,
+    LIVEKIT_URL: 'wss://livekit.example.com',
+    LIVEKIT_API_KEY: 'test-key',
+    LIVEKIT_API_SECRET: 's'.repeat(32),
+  }, {
     loadChatUser: async (id) => users.get(id),
     notifyChat: async () => {},
     chatMessages: fakeChatMessages,
+    chatCallSessions,
   });
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${httpServer.address().port}/chat`;
@@ -446,6 +467,24 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     assert.deepEqual(beaMembers.map((member) => member.name).sort(), ['Ada', 'Bea']);
     assert.deepEqual(adaMembers.map((member) => member.name).sort(), ['Ada', 'Bea']);
     assert.equal(Object.hasOwn(beaMembers[0], 'email'), false);
+
+    const callStartedForBea = eventOnce(bea, 'chat:call:state');
+    const startCallResponse = new Promise((resolve) => ada.emit('chat:call:start', {}, resolve));
+    const [activeCall, startAck] = await Promise.all([callStartedForBea, startCallResponse]);
+    assert.equal(startAck.ok, true);
+    assert.equal(activeCall.roomName, startAck.call.roomName);
+    assert.equal(activeCall.participants.length, 1);
+    const callJoinedForAda = eventOnce(ada, 'chat:call:state');
+    const callJoinedForBea = eventOnce(bea, 'chat:call:state');
+    const joinCallResponse = new Promise((resolve) => bea.emit('chat:call:join', { roomName: activeCall.roomName }, resolve));
+    const [joinedCall, updatedCall, joinAck] = await Promise.all([callJoinedForAda, callJoinedForBea, joinCallResponse]);
+    assert.equal(joinAck.ok, true);
+    assert.equal(joinedCall.participants.length, 2);
+    assert.equal(updatedCall.participants.length, 2);
+    const callEndedForBea = eventOnce(bea, 'chat:call:state');
+    const endCallResponse = new Promise((resolve) => ada.emit('chat:call:end', { roomName: activeCall.roomName }, resolve));
+    assert.equal((await endCallResponse).ok, true);
+    assert.equal(await callEndedForBea, null);
 
     const typing = eventOnce(bea, 'chat:typing:update');
     ada.emit('chat:typing', { typing: true });

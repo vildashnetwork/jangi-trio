@@ -1,0 +1,42 @@
+services:
+  livekit:
+    image: ${LIVEKIT_IMAGE:-livekit/livekit-server:latest}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        room:
+          max_participants: 3
+        rtc:
+          tcp_port: 7881
+          port_range_start: 50000
+          port_range_end: 60000
+          use_external_ip: true
+        keys:
+          ${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY in .env}: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET in .env}
+        turn:
+          enabled: true
+          domain: ${LIVEKIT_TURN_DOMAIN:?Set LIVEKIT_TURN_DOMAIN in .env}
+          udp_port: 3478
+          tls_port: 5349
+          relay_range_start: 30000
+          relay_range_end: 40000
+          cert_file: /etc/livekit/certs/fullchain.pem
+          key_file: /etc/livekit/certs/privkey.pem
+    volumes:
+      - ${LIVEKIT_CERT_DIR:?Set LIVEKIT_CERT_DIR in .env}:/etc/livekit/certs:ro
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LIVEKIT_DOMAIN: ${LIVEKIT_DOMAIN:?Set LIVEKIT_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
