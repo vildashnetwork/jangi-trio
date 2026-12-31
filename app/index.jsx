@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, Platform, Pressable, ScrollView,
-  StatusBar, StyleSheet, Text, useWindowDimensions, View,
+  AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView, Platform,
+  Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, useWindowDimensions, View,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useFocusEffect } from 'expo-router';
@@ -12,7 +12,7 @@ import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 import { FontAwesome } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api, clearSession, getSession, saveSession } from '../src/api';
+import { api, clearSession, saveSession } from '../src/api';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -150,6 +150,8 @@ function Orbit({ size, spin, reverse }) {
 export default function Onboarding() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [motion, setMotion] = useState(false);
 
   const { width, height } = useWindowDimensions();
@@ -159,13 +161,6 @@ export default function Onboarding() {
   const title = useRef(new Animated.Value(0)).current;
   const actions = useRef(new Animated.Value(0)).current;
   const spin = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    (async () => {
-      const session = await getSession();
-      if (session.accessToken && session.user?.status !== 'pending') router.replace('/home');
-    })();
-  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -247,6 +242,32 @@ export default function Onboarding() {
     }
   };
 
+  const signInWithEmail = async () => {
+    if (!email.trim() || !password || loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      const session = await api('/auth/email/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      await clearSession();
+      await saveSession({
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+        registrationToken: session.registrationToken,
+        user: session.user,
+      });
+      if (session.needsRegistration) router.replace('/register');
+      else if (session.membershipStatus === 'pending') router.replace('/pending');
+      else router.replace('/home');
+    } catch (authError) {
+      setError(authError.message || 'Unable to sign in with email.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const rise = (value, distance) => ({
     opacity: value,
     transform: [{ translateY: value.interpolate({ inputRange: [0, 1], outputRange: [distance, 0] }) }],
@@ -276,10 +297,12 @@ export default function Onboarding() {
         {motion && EMBERS.map((e, i) => <Ember key={i} {...e} width={width} height={height} />)}
       </View>
 
-      <ScrollView
-        contentContainerStyle={[styles.page, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}
-        bounces={false}
-      >
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView
+          contentContainerStyle={[styles.page, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}
+          keyboardShouldPersistTaps="handled"
+          bounces={false}
+        >
         <Animated.View
           style={[styles.stage, {
             height: stage,
@@ -317,6 +340,53 @@ export default function Onboarding() {
         <Animated.View style={[styles.actions, rise(actions, 100)]}>
           {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
 
+          <TextInput
+            value={email}
+            onChangeText={setEmail}
+            placeholder="Email address"
+            placeholderTextColor="#8E6B75"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            textContentType="emailAddress"
+            accessibilityLabel="Email address"
+            style={styles.emailInput}
+          />
+          <TextInput
+            value={password}
+            onChangeText={setPassword}
+            placeholder="Password"
+            placeholderTextColor="#8E6B75"
+            autoCapitalize="none"
+            secureTextEntry
+            textContentType="password"
+            accessibilityLabel="Password"
+            onSubmitEditing={signInWithEmail}
+            returnKeyType="go"
+            style={styles.emailInput}
+          />
+          <Pressable
+            onPress={signInWithEmail}
+            disabled={loading || !email.trim() || !password}
+            accessibilityRole="button"
+            accessibilityLabel="Sign in with email"
+            style={({ pressed }) => [
+              styles.button,
+              (loading || !email.trim() || !password) && styles.buttonDisabled,
+              pressed && styles.pressed,
+            ]}
+          >
+            {loading ? <ActivityIndicator color={night} /> : <Text style={styles.buttonText}>Sign in with email</Text>}
+          </Pressable>
+          <Pressable onPress={() => router.push('/email-auth')} accessibilityRole="button" style={styles.accountLink}>
+            <Text style={styles.accountLinkText}>Create an account or reset your password</Text>
+          </Pressable>
+
+          <View style={styles.separator}>
+            <View style={styles.separatorLine} />
+            <Text style={styles.separatorText}>OR</Text>
+            <View style={styles.separatorLine} />
+          </View>
 
           <Pressable
             onPress={signIn}
@@ -334,18 +404,12 @@ export default function Onboarding() {
             )}
           </Pressable>
 
-          <Pressable
-            onPress={() => router.push('/email-auth')}
-            accessibilityRole="button"
-            style={({ pressed }) => [styles.button, styles.outline, pressed && styles.pressed]}
-          >
-            <Text style={[styles.buttonText, styles.outlineText]}>Continue with email</Text>
-          </Pressable>
           <Text style={styles.note}>
             Initial setup: the first account becomes administrator. Later member accounts need registration and approval.
           </Text>
         </Animated.View>
       </ScrollView>
+      </KeyboardAvoidingView>
 
       <Animated.View pointerEvents="none" style={[styles.bar, { top: 0 }, bar(-1)]} />
       <Animated.View pointerEvents="none" style={[styles.bar, { bottom: 0 }, bar(1)]} />
@@ -354,6 +418,7 @@ export default function Onboarding() {
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   screen: { flex: 1, backgroundColor: night, overflow: 'hidden' },
   page: { flexGrow: 1, justifyContent: 'space-between', paddingHorizontal: 24, gap: 24 },
   stage: { position: 'relative', overflow: 'hidden', borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
@@ -369,14 +434,22 @@ const styles = StyleSheet.create({
   subtitle: { color: rose, fontSize: 16, lineHeight: 24, textAlign: 'center', marginTop: 14, maxWidth: 340 },
   actions: { gap: 14, width: '100%', maxWidth: 520, alignSelf: 'center' },
   error: { color: '#FF9C8F', textAlign: 'center' },
+  emailInput: {
+    minHeight: 56, borderWidth: 1, borderColor: 'rgba(233,180,76,0.55)', borderRadius: 16,
+    paddingHorizontal: 18, backgroundColor: 'rgba(255,246,230,0.08)', color: ivory, fontSize: 16,
+  },
   button: { backgroundColor: gold, borderRadius: 999, minHeight: 62, alignItems: 'center', justifyContent: 'center' },
+  buttonDisabled: { opacity: 0.55 },
   googleButton: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#747775' },
   googleContent: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
   googleText: { color: '#1F1F1F', fontSize: 18, fontWeight: '500' },
-  outline: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: gold },
   pressed: { transform: [{ scale: 0.97 }] },
   buttonText: { color: night, fontSize: 18, fontWeight: '800' },
-  outlineText: { color: ivory },
+  accountLink: { alignSelf: 'center', padding: 6 },
+  accountLinkText: { color: gold, fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  separator: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 2 },
+  separatorLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(233,180,76,0.45)' },
+  separatorText: { color: rose, fontSize: 12, fontWeight: '800' },
   note: { color: rose, fontSize: 13, lineHeight: 19, textAlign: 'center' },
   bar: { position: 'absolute', left: 0, right: 0, backgroundColor: '#000' },
 });

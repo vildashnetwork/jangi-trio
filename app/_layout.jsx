@@ -16,11 +16,43 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   const segments = useSegments();
   const router = useRouter();
   const { colors } = useAppTheme();
+  const routeKey = segments.join('/') || 'index';
+  const routeName = routeKey.split('/').pop();
+  const [checkedRoute, setCheckedRoute] = useState(null);
   const currentRoute = segments[segments.length - 1];
   const showHeader = segments.includes('(tabs)') || currentRoute === 'jangi-admin' || currentRoute === 'jangi-draw' || currentRoute === 'gallery' || currentRoute === 'minutes';
   const signOut = async () => {
     if (await onSignOut()) router.replace('/');
   };
+  useEffect(() => {
+    let active = true;
+    const isPublicRoute = ['index', 'email-auth', 'password-reset'].includes(routeName)
+      || routeKey === 'auth/callback';
+    getSession().then((session) => {
+      if (!active) return;
+      const hasSession = Boolean(session.accessToken);
+      let destination;
+
+      if (routeName === 'register' && !session.registrationToken) {
+        destination = hasSession ? '/home' : '/';
+      } else if (!hasSession && !isPublicRoute && routeName !== 'register') {
+        destination = '/';
+      } else if (hasSession && session.user?.status === 'pending' && !['pending', 'register'].includes(routeName)) {
+        destination = '/pending';
+      } else if (hasSession && session.user?.status !== 'pending' && ['index', 'email-auth', 'pending'].includes(routeName)) {
+        destination = '/home';
+      }
+
+      setCheckedRoute(routeKey);
+      if (destination) router.replace(destination);
+    }).catch((error) => {
+      if (!active) return;
+      console.error('Unable to verify the current route session:', error);
+      setCheckedRoute(routeKey);
+      if (!isPublicRoute) router.replace('/');
+    });
+    return () => { active = false; };
+  }, [routeKey, routeName, router]);
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       const { kind, url } = response.notification.request.content.data || {};
@@ -75,6 +107,8 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
       </>
     );
   }
+
+  if (checkedRoute !== routeKey) return null;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
