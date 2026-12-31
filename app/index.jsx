@@ -161,13 +161,6 @@ export default function Onboarding() {
   const spin = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    (async () => {
-      const session = await getSession();
-      if (session.accessToken && session.user?.status !== 'pending') router.replace('/home');
-    })();
-  }, []);
-
-  useEffect(() => {
     let alive = true;
     let orbit;
     AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
