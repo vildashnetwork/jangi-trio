@@ -3,7 +3,7 @@ import {
   AccessibilityInfo, Animated, Easing, Image, Platform, Pressable, RefreshControl, ScrollView,
   StatusBar, StyleSheet, Text, View,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { api, getSession } from '../../src/api';
@@ -155,12 +155,31 @@ export default function Home() {
   const [confirmingPayoutId, setConfirmingPayoutId] = useState(null);
   const [payoutError, setPayoutError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [sessionReady, setSessionReady] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [reduceMotion, setReduceMotion] = useState(false);
   const enter = useRef(new Animated.Value(0)).current;
   const fill = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    let active = true;
+    getSession()
+      .then((session) => {
+        if (!active) return;
+        if (!session.accessToken) {
+          router.replace('/');
+          return;
+        }
+        setSessionReady(true);
+      })
+      .catch((err) => {
+        console.error('Unable to check Home session:', err);
+        if (active) router.replace('/');
+      });
+    return () => { active = false; };
+  }, []);
 
   const load = useCallback(async () => {
     setError('');
@@ -189,10 +208,11 @@ export default function Home() {
   useEffect(() => { AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion); }, []);
 
   useFocusEffect(useCallback(() => {
+    if (!sessionReady) return undefined;
     StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
     load();
     return () => StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
-  }, [load, mode]));
+  }, [load, mode, sessionReady]));
 
   const plan = data?.membership?.plan;
   const total = Number(plan?.totalContribution)
