@@ -93,7 +93,8 @@ async function sendPasswordResetEmail(fetchImpl, env, email, resetUrl) {
 }
 
 function isAllowedAppRedirect(uri, configuredUri) {
-  if (uri === configuredUri) return true;
+  const allowedUris = configuredUri.split(',').map((value) => value.trim()).filter(Boolean);
+  if (allowedUris.includes(uri)) return true;
   let redirect;
   try {
     redirect = new URL(uri);

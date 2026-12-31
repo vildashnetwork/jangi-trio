@@ -150,6 +150,34 @@ test('Google OAuth start allows Expo Go callbacks but rejects arbitrary redirect
   }
 });
 
+test('Google OAuth start allows configured web and native callbacks', async () => {
+  const server = createApp({
+    NODE_ENV: 'test',
+    CORS_ORIGIN: 'http://a',
+    JWT_ACCESS_SECRET: secret,
+    GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
+    GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
+    GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback, https://jangi-management-web.onrender.com/auth/callback',
+  }).listen(0);
+  try {
+    const base = `http://localhost:${server.address().port}/api/auth/google/start?state=${'A'.repeat(40)}&redirectUri=`;
+    const webUri = 'https://jangi-management-web.onrender.com/auth/callback';
+    const web = await fetch(`${base}${encodeURIComponent(webUri)}`);
+    const native = await fetch(`${base}${encodeURIComponent('jangi://auth/callback')}`);
+    const unapproved = await fetch(`${base}${encodeURIComponent('https://attacker.example/callback')}`);
+
+    assert.equal(web.status, 200);
+    assert.equal(native.status, 200);
+    assert.equal(unapproved.status, 400);
+    const { authorizationUrl } = await web.json();
+    const signedState = jwt.verify(new URL(authorizationUrl).searchParams.get('state'), secret);
+    assert.equal(signedState.redirectUri, webUri);
+  } finally {
+    server.close();
+  }
+});
+
 test('Google callback route uses the registered app deep link for cancellation', async () => {
   const signedState = jwt.sign({
     type: 'google-oauth-state',
