@@ -681,10 +681,6 @@ export default function Activities() {
   });
 
   const openGroupCall = async () => {
-    if (Platform.OS === 'web') {
-      setError('Group video calls are available in the Android and iOS app, not the web chat.');
-      return;
-    }
     if (Constants.appOwnership === 'expo') {
       setError('Video calls need the Jangi development build. Install it to call; chat still works in Expo Go.');
       return;

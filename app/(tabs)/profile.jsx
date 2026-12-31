@@ -7,6 +7,7 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as ImagePicker from 'expo-image-picker';
 import { api, clearSession, getSession, getStoredItem, saveSession, setStoredItem } from '../../src/api';
+import { disableWebBiometric, isWebBiometricAvailable, registerWebBiometric } from '../../src/web-biometric';
 import { formatFCFA } from '../../src/components';
 import { uploadProfileImage } from '../../src/cloudinary';
 import { useAppTheme } from '../../src/theme';
@@ -181,6 +182,7 @@ export default function Profile() {
   const [planSaved, setPlanSaved] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [available, setAvailable] = useState(false);
+  const [biometricError, setBiometricError] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [passwordLoading, setPasswordLoading] = useState(false);
@@ -232,20 +234,47 @@ export default function Profile() {
         if (active) setPlanLoading(false);
       }
     })();
-    if (Platform.OS !== 'web') {
-      getStoredItem('biometricEnabled').then((value) => setBiometricEnabled(value === 'true'));
-      LocalAuthentication.hasHardwareAsync().then(setAvailable);
+    if (Platform.OS === 'web') {
+      Promise.all([
+        getStoredItem('biometricEnabled'),
+        getStoredItem('webBiometricCredentialId'),
+        isWebBiometricAvailable(),
+      ]).then(([enabled, credentialId, supported]) => {
+        if (!active) return;
+        setBiometricEnabled(enabled === 'true' && Boolean(credentialId));
+        setAvailable(supported);
+      }).catch((error) => {
+        if (active) setBiometricError(error.message || 'Unable to check device passkey support.');
+      });
+    } else {
+      Promise.all([getStoredItem('biometricEnabled'), LocalAuthentication.hasHardwareAsync()])
+        .then(([value, hardwareAvailable]) => {
+          if (!active) return;
+          setBiometricEnabled(value === 'true');
+          setAvailable(hardwareAvailable);
+        })
+        .catch((error) => {
+          if (active) setBiometricError(error.message || 'Unable to check biometric support.');
+        });
     }
     return () => { active = false; };
   }, []);
 
   const toggleBiometric = async (value) => {
-    if (value) {
-      const result = await LocalAuthentication.authenticateAsync({ promptMessage: 'Confirm biometric setup' });
-      if (!result.success) return;
+    setBiometricError('');
+    try {
+      if (Platform.OS === 'web') {
+        if (value) await registerWebBiometric(session?.user);
+        else await disableWebBiometric();
+      } else if (value) {
+        const result = await LocalAuthentication.authenticateAsync({ promptMessage: 'Confirm biometric setup' });
+        if (!result.success) return;
+      }
+      await setStoredItem('biometricEnabled', value ? 'true' : 'false');
+      setBiometricEnabled(value);
+    } catch (error) {
+      setBiometricError(error.message || 'Unable to update biometric unlock.');
     }
-    setBiometricEnabled(value);
-    await setStoredItem('biometricEnabled', value ? 'true' : 'false');
   };
 
   const signOut = async () => {
@@ -468,10 +497,22 @@ export default function Profile() {
 
         <Rise index={2} still={still} style={styles.row}>
           <View style={styles.flex}>
-            <Heading icon="finger-print" title="Biometric unlock" note={available ? 'Use your device security' : 'Not available on this device'} />
+            <Heading
+              icon={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'}
+              title={Platform.OS === 'web' ? 'Face ID / device passkey' : 'Biometric unlock'}
+              note={available
+                ? Platform.OS === 'web'
+                  ? 'Uses Face ID, Windows Hello, or the device check offered by your browser (a PIN may be offered). Face data stays on your device.'
+                  : 'Use your device security'
+                : Platform.OS === 'web'
+                  ? 'Requires HTTPS and a browser with device passkey support'
+                  : 'Not available on this device'}
+            />
+            {biometricError ? <Text style={[styles.error, { color: colors.danger }]}>{biometricError}</Text> : null}
           </View>
           <Switch value={biometricEnabled} onValueChange={toggleBiometric} disabled={!available}
-            trackColor={{ true: colors.accent, false: colors.border }} thumbColor={mode === 'dark' ? colors.text : '#FFFFFF'} accessibilityLabel="Biometric unlock" />
+            trackColor={{ true: colors.accent, false: colors.border }} thumbColor={mode === 'dark' ? colors.text : '#FFFFFF'}
+            accessibilityLabel={Platform.OS === 'web' ? 'Face ID or device passkey unlock' : 'Biometric unlock'} />
         </Rise>
 
         <Rise index={3} still={still}>

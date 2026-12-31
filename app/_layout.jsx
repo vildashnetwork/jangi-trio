@@ -5,16 +5,20 @@ import * as Notifications from 'expo-notifications';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Ionicons } from '@expo/vector-icons';
 import AppHeader from '../src/app-header';
-import { getSession, getStoredItem } from '../src/api';
+import { clearSession, getSession, getStoredItem, setStoredItem } from '../src/api';
+import { authenticateWebBiometric, disableWebBiometric } from '../src/web-biometric';
 import { ThemeProvider, useAppTheme } from '../src/theme';
 import { CelebrationProvider } from '../src/celebration';
 
-function AppShell({ locked, unlockError, onUnlock }) {
+function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   const segments = useSegments();
   const router = useRouter();
   const { colors } = useAppTheme();
   const currentRoute = segments[segments.length - 1];
   const showHeader = segments.includes('(tabs)') || currentRoute === 'jangi-admin' || currentRoute === 'jangi-draw' || currentRoute === 'gallery' || currentRoute === 'minutes';
+  const signOut = async () => {
+    if (await onSignOut()) router.replace('/');
+  };
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       const { kind } = response.notification.request.content.data || {};
@@ -27,22 +31,31 @@ function AppShell({ locked, unlockError, onUnlock }) {
     return (
       <View style={[styles.lockScreen, { backgroundColor: colors.background }]}>
         <View style={[styles.lockIcon, { backgroundColor: `${colors.accent}18` }]}>
-          <Ionicons name="finger-print" size={54} color={colors.accent} />
+          <Ionicons name={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'} size={54} color={colors.accent} />
         </View>
         <Text style={[styles.lockTitle, { color: colors.text }]}>Unlock Jangi Management</Text>
         <Text style={[styles.lockDescription, { color: colors.muted }]}>
-          Verify with your device biometrics to access the app.
+          {Platform.OS === 'web'
+            ? 'Verify with Face ID, Windows Hello, or the device check offered by your browser (a PIN may be offered). Your face data stays on your device.'
+            : 'Verify with your device biometrics to access the app.'}
         </Text>
         {unlockError ? <Text style={[styles.lockError, { color: colors.danger }]}>{unlockError}</Text> : null}
         <Pressable
           onPress={onUnlock}
           accessibilityRole="button"
-          accessibilityLabel="Unlock with biometrics"
+          accessibilityLabel={Platform.OS === 'web' ? 'Unlock with device passkey' : 'Unlock with biometrics'}
           style={({ pressed }) => [styles.unlockButton, { backgroundColor: colors.accent }, pressed && styles.unlockPressed]}
         >
-          <Ionicons name="finger-print" size={21} color={colors.background} />
-          <Text style={[styles.unlockButtonText, { color: colors.background }]}>Unlock with biometrics</Text>
+          <Ionicons name={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'} size={21} color={colors.background} />
+          <Text style={[styles.unlockButtonText, { color: colors.background }]}>
+            {Platform.OS === 'web' ? 'Unlock with device passkey' : 'Unlock with biometrics'}
+          </Text>
         </Pressable>
+        {Platform.OS === 'web' ? (
+          <Pressable onPress={signOut} accessibilityRole="button" style={styles.signOutButton}>
+            <Text style={[styles.signOutText, { color: colors.muted }]}>Sign out and reset passkey</Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   }
@@ -79,19 +92,23 @@ export default function Layout() {
     setLocked(true);
     setUnlockError('');
     try {
-      const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Unlock Jangi Management',
-        disableDeviceFallback: true,
-        ...(Platform.OS === 'android' ? { biometricsSecurityLevel: 'strong' } : {}),
-      });
-      if (result.success) {
+      const verified = Platform.OS === 'web'
+        ? await authenticateWebBiometric()
+        : (await LocalAuthentication.authenticateAsync({
+          promptMessage: 'Unlock Jangi Management',
+          disableDeviceFallback: true,
+          ...(Platform.OS === 'android' ? { biometricsSecurityLevel: 'strong' } : {}),
+        })).success;
+      if (verified) {
         pendingUnlock.current = false;
         setLocked(false);
       } else {
         setUnlockError('Biometric verification is required to continue.');
       }
-    } catch {
-      setUnlockError('Biometric verification is unavailable. Access remains locked.');
+    } catch (error) {
+      setUnlockError(Platform.OS === 'web'
+        ? error.message || 'Device passkey verification failed. Access remains locked.'
+        : 'Biometric verification is unavailable. Access remains locked.');
     } finally {
       authInProgress.current = false;
     }
@@ -103,7 +120,7 @@ export default function Layout() {
       try {
         const [session, enabled] = await Promise.all([getSession(), getStoredItem('biometricEnabled')]);
         if (!active) return;
-        const shouldLock = Platform.OS !== 'web' && Boolean(session.accessToken) && enabled === 'true';
+        const shouldLock = Boolean(session.accessToken) && enabled === 'true';
         setLocked(shouldLock);
         setReady(true);
         if (shouldLock) await unlock();
@@ -113,6 +130,22 @@ export default function Layout() {
     })();
     return () => { active = false; };
   }, [unlock]);
+
+  const signOutFromLock = useCallback(async () => {
+    try {
+      await clearSession();
+      if (Platform.OS === 'web') {
+        await setStoredItem('biometricEnabled', 'false');
+        await disableWebBiometric();
+      }
+      pendingUnlock.current = false;
+      setLocked(false);
+      return true;
+    } catch (error) {
+      setUnlockError(error.message || 'Unable to sign out. Please try again.');
+      return false;
+    }
+  }, []);
 
   useEffect(() => {
     if (Platform.OS === 'web') return undefined;
@@ -142,11 +175,37 @@ export default function Layout() {
     return () => subscription.remove();
   }, [unlock]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'web') return undefined;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        backgroundCheck.current = Promise.all([getSession(), getStoredItem('biometricEnabled')])
+          .then(([session, enabled]) => {
+            if (session.accessToken && enabled === 'true') {
+              pendingUnlock.current = true;
+              setLocked(true);
+              if (document.visibilityState === 'visible' && !authInProgress.current) unlock();
+            }
+          })
+          .catch(() => {
+            setUnlockError('Unable to verify app lock settings. Access remains locked.');
+            setLocked(true);
+          });
+      } else if (document.visibilityState === 'visible' && pendingUnlock.current) {
+        backgroundCheck.current.then(() => {
+          if (pendingUnlock.current && !authInProgress.current) unlock();
+        });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [unlock]);
+
   if (!ready) return null;
   return (
     <ThemeProvider>
       <CelebrationProvider>
-        <AppShell locked={locked} unlockError={unlockError} onUnlock={unlock} />
+        <AppShell locked={locked} unlockError={unlockError} onUnlock={unlock} onSignOut={signOutFromLock} />
       </CelebrationProvider>
     </ThemeProvider>
   );
@@ -161,4 +220,6 @@ const styles = StyleSheet.create({
   unlockButton: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, borderRadius: 14, paddingHorizontal: 20, marginTop: 24 },
   unlockButtonText: { fontSize: 14, fontWeight: '900' },
   unlockPressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
+  signOutButton: { padding: 14, marginTop: 8 },
+  signOutText: { fontSize: 13, fontWeight: '700' },
 });
