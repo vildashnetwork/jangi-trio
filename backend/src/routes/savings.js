@@ -11,6 +11,7 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getMemberDataFilter } from '../services/memberDataScope.js';
 import { createEmailNotifier } from '../services/emailNotifications.js';
+import { sendAppPushNotifications as dispatchAppPushNotifications } from '../services/expoPush.js';
 
 export function isSavingsDepositReviewable(transaction) {
   return transaction?.type === 'deposit' && transaction.status === 'pending';
@@ -28,6 +29,12 @@ export function createSavingsRouter(env, dependencies = {}) {
   });
   const emailMember = (payload) => notifyEmail(payload).catch((error) => {
     console.error('Unable to send savings email notification:', error);
+  });
+  const notifyPush = dependencies.notifyAppPush || ((notifications) => (
+    dispatchAppPushNotifications(notifications, { env, dependencies })
+  ));
+  const pushNotification = (notification) => Promise.resolve(notifyPush([notification])).catch((error) => {
+    console.error('Unable to send a savings push notification:', error);
   });
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   router.use(auth);
@@ -145,6 +152,7 @@ export function createSavingsRouter(env, dependencies = {}) {
 
     const session = await mongoose.startSession();
     let reviewed;
+    let financialNotification;
     try {
       await session.withTransaction(async () => {
         const transaction = await SavingsTransaction.findById(req.params.id).session(session);
@@ -162,21 +170,26 @@ export function createSavingsRouter(env, dependencies = {}) {
             { $inc: { balance: transaction.amount } },
             { session },
           );
-          if (String(transaction.member) !== String(req.user._id)) {
-            await Notification.create([{
-              recipient: transaction.member,
-              type: 'financial_confirmation',
-              title: 'Savings payment confirmed',
-              body: `Your savings payment of ${transaction.amount.toLocaleString()} FCFA has been confirmed.`,
-              data: {
+        }
+        if (String(transaction.member) !== String(req.user._id)) {
+          const confirmed = parsed.data.decision === 'confirmed';
+          const rows = await Notification.create([{
+            recipient: transaction.member,
+            type: 'financial_confirmation',
+            title: confirmed ? 'Savings payment confirmed' : 'Savings payment rejected',
+            body: `Your savings payment of ${transaction.amount.toLocaleString()} FCFA was ${parsed.data.decision}.`,
+            data: {
+              url: '/savings',
+              ...(confirmed ? {
                 celebration: {
                   title: 'Payment confirmed!',
                   message: 'Your savings payment has been received.',
                   amount: transaction.amount,
                 },
-              },
-            }], { session });
-          }
+              } : {}),
+            },
+          }], { session });
+          financialNotification = rows[0];
         }
         await AuditLog.create([{
           actor: req.user._id,
@@ -191,6 +204,7 @@ export function createSavingsRouter(env, dependencies = {}) {
     } finally {
       await session.endSession();
     }
+    if (financialNotification) void pushNotification(financialNotification);
     if (String(reviewed.member) !== String(req.user._id)) {
       emailMember({
         recipientIds: [String(reviewed.member)],
@@ -213,6 +227,7 @@ export function createSavingsRouter(env, dependencies = {}) {
 
     const session = await mongoose.startSession();
     let transaction;
+    let financialNotification;
     try {
       await session.withTransaction(async () => {
         const account = await SavingsAccount.findOne({
@@ -249,12 +264,13 @@ export function createSavingsRouter(env, dependencies = {}) {
           ip: req.ip,
         }], { session });
         if (String(account.member) !== String(req.user._id)) {
-          await Notification.create([{
+          const rows = await Notification.create([{
             recipient: account.member,
             type: 'financial_confirmation',
             title: 'Savings payout confirmed',
             body: `Your savings withdrawal of ${parsed.data.amount.toLocaleString()} FCFA has been confirmed.`,
             data: {
+              url: '/savings',
               celebration: {
                 title: 'Savings payout confirmed!',
                 message: 'Your savings withdrawal has been recorded.',
@@ -262,11 +278,13 @@ export function createSavingsRouter(env, dependencies = {}) {
               },
             },
           }], { session });
+          financialNotification = rows[0];
         }
       });
     } finally {
       await session.endSession();
     }
+    if (financialNotification) void pushNotification(financialNotification);
     if (String(transaction.member) !== String(req.user._id)) {
       emailMember({
         recipientIds: [String(transaction.member)],
@@ -306,6 +324,14 @@ export function createSavingsRouter(env, dependencies = {}) {
     request.reviewNote = parsed.data.note;
     await request.save();
     await AuditLog.create({ actor: req.user._id, action: `assistance.${parsed.data.decision}`, entityType: 'AssistanceRequest', entityId: request._id, after: request.toObject(), ip: req.ip });
+    const notification = await Notification.create({
+      recipient: request.member,
+      type: 'savings_assistance_review',
+      title: `Borrow request ${parsed.data.decision}`,
+      body: `Your borrow request for ${request.requestedAmount.toLocaleString()} FCFA was ${parsed.data.decision}.${parsed.data.note ? ` Note: ${parsed.data.note}` : ''}`,
+      data: { url: '/savings' },
+    });
+    void pushNotification(notification);
     emailMember({
       recipientIds: [String(request.member)],
       subject: `Borrow request ${parsed.data.decision}`,

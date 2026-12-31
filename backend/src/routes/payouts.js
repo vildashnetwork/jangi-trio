@@ -9,6 +9,7 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { getMemberDataFilter } from '../services/memberDataScope.js';
 import { createEmailNotifier } from '../services/emailNotifications.js';
+import { sendAppPushNotifications as dispatchAppPushNotifications } from '../services/expoPush.js';
 
 export function matchesFinalizedJangiDraw(cycle, memberId, position) {
   const draw = cycle?.drawResults?.find((item) => String(item.member?._id || item.member) === String(memberId));
@@ -57,6 +58,12 @@ export function createPayoutRouter(env, dependencies = {}) {
   });
   const emailMember = (payload) => notifyEmail(payload).catch((error) => {
     console.error('Unable to send Jangi payout email notification:', error);
+  });
+  const notifyPush = dependencies.notifyAppPush || ((notifications) => (
+    dispatchAppPushNotifications(notifications, { env, dependencies })
+  ));
+  const pushNotification = (notification) => Promise.resolve(notifyPush([notification])).catch((error) => {
+    console.error('Unable to send a Jangi payout push notification:', error);
   });
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   router.use(auth);
@@ -133,6 +140,16 @@ export function createPayoutRouter(env, dependencies = {}) {
       throw error;
     }
     await AuditLog.create({ actor: req.user._id, action: 'payout.schedule', entityType: 'Payout', entityId: payout._id, after: payout.toObject(), ip: req.ip });
+    const notification = await Notification.create({
+      recipient: payout.member,
+      type: 'jangi_payout_scheduled',
+      title: 'Your Jangi payout is scheduled',
+      body: payout.scheduledDate
+        ? `Your payout of ${payout.amount.toLocaleString()} FCFA is scheduled for ${new Date(payout.scheduledDate).toLocaleDateString()}.`
+        : `Your Jangi payout of ${payout.amount.toLocaleString()} FCFA is ready for processing.`,
+      data: { url: '/jangi' },
+    });
+    void pushNotification(notification);
     emailMember({
       recipientIds: [String(payout.member)],
       subject: 'Jangi payout scheduled',
@@ -245,12 +262,13 @@ export function createPayoutRouter(env, dependencies = {}) {
         title: 'Your Jangi payout is confirmed',
         message: `Your Jangi payout of ${payout.amount.toLocaleString()} FCFA has been disbursed.`,
       });
-      await Notification.create({
+      const notification = await Notification.create({
         recipient: payout.member,
         type: 'financial_confirmation',
         title: 'Jangi payout confirmed',
         body: `Your Jangi payout of ${payout.amount.toLocaleString()} FCFA has been confirmed.`,
         data: {
+          url: '/jangi',
           celebration: {
             title: 'Payout confirmed!',
             message: 'Your Jangi payout has been confirmed.',
@@ -258,6 +276,7 @@ export function createPayoutRouter(env, dependencies = {}) {
           },
         },
       });
+      void pushNotification(notification);
     }
     res.json(payout);
   });

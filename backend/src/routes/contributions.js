@@ -16,6 +16,7 @@ import {
   getMonthlyPaymentDueDate,
 } from '../services/jangiPaymentSchedule.js';
 import { createEmailNotifier } from '../services/emailNotifications.js';
+import { sendAppPushNotifications as dispatchAppPushNotifications } from '../services/expoPush.js';
 
 export function createContributionRouter(env, dependencies = {}) {
   const router = Router();
@@ -25,6 +26,12 @@ export function createContributionRouter(env, dependencies = {}) {
   });
   const emailMember = (payload) => notifyEmail(payload).catch((error) => {
     console.error('Unable to send Jangi contribution email notification:', error);
+  });
+  const notifyPush = dependencies.notifyAppPush || ((notifications) => (
+    dispatchAppPushNotifications(notifications, { env, dependencies })
+  ));
+  const pushNotification = (notification) => Promise.resolve(notifyPush([notification])).catch((error) => {
+    console.error('Unable to send a Jangi contribution push notification:', error);
   });
   const auth = requireAuth(env.JWT_ACCESS_SECRET, (id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   router.use(auth);
@@ -117,20 +124,24 @@ export function createContributionRouter(env, dependencies = {}) {
         message: `Your Jangi contribution of ${before.amountPaid.toLocaleString()} FCFA was ${parsed.data.decision}.${parsed.data.reason ? ` Reason: ${parsed.data.reason}` : ''}`,
       });
     }
-    if (parsed.data.decision === 'confirmed' && String(before.member) !== String(req.user._id)) {
-      await Notification.create({
+    if (String(before.member) !== String(req.user._id)) {
+      const notification = await Notification.create({
         recipient: before.member,
         type: 'financial_confirmation',
-        title: 'Jangi payment confirmed',
-        body: `Your Jangi contribution of ${before.amountPaid.toLocaleString()} FCFA has been confirmed.`,
+        title: parsed.data.decision === 'confirmed' ? 'Jangi payment confirmed' : 'Jangi contribution rejected',
+        body: `Your Jangi contribution of ${before.amountPaid.toLocaleString()} FCFA was ${parsed.data.decision}.${parsed.data.reason ? ` Reason: ${parsed.data.reason}` : ''}`,
         data: {
-          celebration: {
-            title: 'Payment confirmed!',
-            message: 'Your Jangi contribution has been confirmed.',
-            amount: before.amountPaid,
-          },
+          url: '/jangi',
+          ...(parsed.data.decision === 'confirmed' ? {
+            celebration: {
+              title: 'Payment confirmed!',
+              message: 'Your Jangi contribution has been confirmed.',
+              amount: before.amountPaid,
+            },
+          } : {}),
         },
       });
+      void pushNotification(notification);
     }
     await AuditLog.create({ actor: req.user._id, action: `contribution.${parsed.data.decision}`, entityType: 'Contribution', entityId: before._id, before: before.toObject(), after: before.toObject(), reason: parsed.data.reason, ip: req.ip });
     res.json(before);

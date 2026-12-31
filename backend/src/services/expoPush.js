@@ -4,7 +4,7 @@ import Notification from '../models/Notification.js';
 import PushDevice from '../models/PushDevice.js';
 import WebPushSubscription from '../models/WebPushSubscription.js';
 import User from '../models/User.js';
-import { sendWebPushNotification } from './webPush.js';
+import { isWebPushConfigured, sendWebPushNotification } from './webPush.js';
 
 const SEND_URL = 'https://exp.host/--/api/v2/push/send';
 const RECEIPT_URL = 'https://exp.host/--/api/v2/push/getReceipts';
@@ -70,20 +70,131 @@ function messagePreview(message) {
   return message.media?.[0]?.mediaType === 'video' ? 'Shared a video' : 'Shared a photo';
 }
 
+export async function sendAppPushNotifications(notifications, {
+  env,
+  dependencies = {},
+  suppressedNativeUserIds = [],
+} = {}) {
+  if (!Array.isArray(notifications) || notifications.length === 0) {
+    return { acceptedRecipientIds: new Set() };
+  }
+  const pushDevices = dependencies.pushDevices || PushDevice;
+  const webPushSubscriptions = dependencies.webPushSubscriptions || WebPushSubscription;
+  const receipts = dependencies.receipts || ExpoPushReceipt;
+  const fetchImpl = dependencies.fetchImpl || fetch;
+  const sendPushBatch = dependencies.sendExpoPushBatch
+    || ((messages) => sendExpoPushBatch(messages, { env, fetchImpl }));
+  const sendWebPush = dependencies.sendWebPushNotification
+    || ((subscription, payload) => sendWebPushNotification(subscription, payload, {
+      env,
+      webPushClient: dependencies.webPushClient,
+    }));
+  const notificationsByUser = new Map();
+  for (const notification of notifications) {
+    const userId = String(notification.recipient);
+    const userNotifications = notificationsByUser.get(userId) || [];
+    userNotifications.push(notification);
+    notificationsByUser.set(userId, userNotifications);
+  }
+  const recipientIds = [...notificationsByUser.keys()];
+  const suppressedIds = new Set(suppressedNativeUserIds.map(String));
+  const nativeRecipientIds = recipientIds.filter((userId) => !suppressedIds.has(userId));
+  const [devices, subscriptions] = await Promise.all([
+    nativeRecipientIds.length
+      ? pushDevices.find({ user: { $in: nativeRecipientIds } }).select('user token').lean()
+      : [],
+    isWebPushConfigured(env)
+      ? webPushSubscriptions.find({ user: { $in: recipientIds } }).lean()
+      : [],
+  ]);
+  const acceptedRecipientIds = new Set();
+  const pendingReceipts = [];
+  const expoMessages = devices.flatMap((device) => (notificationsByUser.get(String(device.user)) || [])
+    .map((notification) => ({
+      to: device.token,
+      sound: 'default',
+      title: notification.title,
+      body: notification.body,
+      data: {
+        kind: notification.type || 'app_notification',
+        ...(notification.data || {}),
+      },
+      channelId: 'chat-messages',
+      priority: 'high',
+    })));
+  const messageDevices = devices.flatMap((device) => (
+    notificationsByUser.get(String(device.user)) || []
+  ).map(() => device));
+
+  for (let offset = 0; offset < expoMessages.length; offset += MAX_BATCH_SIZE) {
+    const batch = expoMessages.slice(offset, offset + MAX_BATCH_SIZE);
+    const batchDevices = messageDevices.slice(offset, offset + MAX_BATCH_SIZE);
+    let tickets;
+    try {
+      tickets = await sendPushBatch(batch);
+    } catch (error) {
+      console.error('Unable to send app notifications through Expo:', error);
+      continue;
+    }
+    if (!Array.isArray(tickets) || tickets.length !== batch.length) {
+      console.error('Expo Push Service returned an unexpected app notification response');
+      continue;
+    }
+    for (let index = 0; index < tickets.length; index += 1) {
+      const ticket = tickets[index];
+      const device = batchDevices[index];
+      if (ticket.status === 'ok') {
+        acceptedRecipientIds.add(String(device.user));
+        pendingReceipts.push({ ticketId: ticket.id, token: device.token, user: device.user });
+      } else if (ticket.details?.error === 'DeviceNotRegistered') {
+        await pushDevices.deleteOne({ token: device.token, user: device.user });
+      } else {
+        console.error('Expo rejected an app notification:', ticket.message || ticket.details?.error || 'Unknown push error');
+      }
+    }
+  }
+
+  if (pendingReceipts.length) {
+    try {
+      await receipts.insertMany(pendingReceipts, { ordered: false });
+    } catch (error) {
+      console.error('Unable to store Expo app notification receipts:', error);
+    }
+  }
+
+  await Promise.all(subscriptions.flatMap((subscription) => (
+    notificationsByUser.get(String(subscription.user)) || []
+  ).map(async (notification) => {
+    try {
+      await sendWebPush(subscription, {
+        kind: notification.type || 'app_notification',
+        title: notification.title,
+        body: notification.body,
+        url: notification.data?.url,
+      });
+      acceptedRecipientIds.add(String(subscription.user));
+    } catch (error) {
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        await webPushSubscriptions.deleteOne({ endpoint: subscription.endpoint, user: subscription.user });
+        return;
+      }
+      console.error('Unable to send an app browser notification:', error);
+    }
+  })));
+
+  return { acceptedRecipientIds };
+}
+
 export async function notifyChatMembers({
   message,
   sender,
-  suppressedUserIds = [],
   env,
   dependencies = {},
 }) {
   const users = dependencies.users || User;
-  const pushDevices = dependencies.pushDevices || PushDevice;
   const notifications = dependencies.notifications || Notification;
-  const receipts = dependencies.receipts || ExpoPushReceipt;
-  const fetchImpl = dependencies.fetchImpl || fetch;
 
-  const excludedIds = [...new Set([String(sender.id), ...suppressedUserIds])];
+  const excludedIds = [String(sender.id)];
   const recipients = await users.find({
     status: 'approved',
     _id: { $nin: excludedIds },
@@ -95,60 +206,18 @@ export async function notifyChatMembers({
     type: 'chat_message',
     title: 'Jangi community',
     body: `${sender.name}: ${messagePreview(message)}`,
-    data: { kind: 'chat_message', messageId: String(message._id) },
+    data: { kind: 'chat_message', messageId: String(message._id), url: '/activities' },
   })));
-  const recipientIds = recipients.map((recipient) => recipient._id);
-  const devices = await pushDevices.find({ user: { $in: recipientIds } }).select('user token').lean();
-  if (!devices.length) return;
-
-  const tickets = [];
-  const ticketDevices = [];
-  for (let offset = 0; offset < devices.length; offset += MAX_BATCH_SIZE) {
-    const batch = devices.slice(offset, offset + MAX_BATCH_SIZE);
-    const messages = batch.map((device) => ({
-      to: device.token,
-      sound: 'default',
-      title: 'Jangi community',
-      body: `${sender.name}: ${messagePreview(message)}`,
-      data: { kind: 'chat_message', messageId: String(message._id) },
-      channelId: 'chat-messages',
-      priority: 'high',
-    }));
-    const batchTickets = await sendExpoPushBatch(messages, { env, fetchImpl });
-    tickets.push(...batchTickets);
-    ticketDevices.push(...batch);
-    for (let index = 0; index < batch.length; index += 1) {
-      const ticket = batchTickets[index];
-      if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
-        await pushDevices.deleteOne({ token: batch[index].token });
-      } else if (ticket.status === 'error') {
-        console.error('Expo rejected a chat notification:', ticket.message || ticket.details?.error || 'Unknown push error');
-      }
-    }
-  }
-
-  const acceptedRecipientIds = new Set();
-  const pendingReceipts = [];
-  for (let index = 0; index < tickets.length; index += 1) {
-    const ticket = tickets[index];
-    if (ticket.status !== 'ok') continue;
-    const device = ticketDevices[index];
-    acceptedRecipientIds.add(String(device.user));
-    pendingReceipts.push({ ticketId: ticket.id, token: device.token, user: device.user });
-  }
-  if (acceptedRecipientIds.size) {
+  const dispatchResult = await sendAppPushNotifications(notificationDocuments, {
+    env,
+    dependencies,
+  });
+  if (dispatchResult.acceptedRecipientIds.size) {
     await notifications.updateMany({
       _id: { $in: notificationDocuments
-        .filter((notification) => acceptedRecipientIds.has(String(notification.recipient)))
+        .filter((notification) => dispatchResult.acceptedRecipientIds.has(String(notification.recipient)))
         .map((notification) => notification._id) },
     }, { $set: { pushSentAt: new Date() } });
-  }
-  if (pendingReceipts.length) {
-    try {
-      await receipts.insertMany(pendingReceipts, { ordered: false });
-    } catch (error) {
-      console.error('Unable to store Expo push receipts for later delivery checks:', error);
-    }
   }
 }
 

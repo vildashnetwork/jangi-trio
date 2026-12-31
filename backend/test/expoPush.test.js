@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
-import { notifyChatCallMembers, notifyChatMembers, sendExpoPushBatch } from '../src/services/expoPush.js';
+import {
+  notifyChatCallMembers,
+  notifyChatMembers,
+  sendAppPushNotifications,
+  sendExpoPushBatch,
+} from '../src/services/expoPush.js';
 import { loadEnv } from '../src/config/env.js';
 
 const secret = 'p'.repeat(32);
@@ -40,7 +45,7 @@ test('Expo push sends an authenticated ticket request and rejects invalid batch 
   await assert.rejects(() => sendExpoPushBatch([], { fetchImpl }), /between 1 and 100/);
 });
 
-test('Expo push chat fanout excludes active members, stores inbox items, and tracks accepted tickets', async () => {
+test('Expo push chat fanout reaches active members, stores inbox items, and tracks accepted tickets', async () => {
   let userQuery;
   let inboxItems;
   let receiptItems;
@@ -51,7 +56,7 @@ test('Expo push chat fanout excludes active members, stores inbox items, and tra
         userQuery = query;
         return {
           select() { return this; },
-          async lean() { return [{ _id: 'recipient-1' }]; },
+          async lean() { return [{ _id: 'active-1' }]; },
         };
       },
     },
@@ -66,7 +71,7 @@ test('Expo push chat fanout excludes active members, stores inbox items, and tra
       find() {
         return {
           select() { return this; },
-          async lean() { return [{ user: 'recipient-1', token: 'ExpoPushToken[recipient]' }]; },
+          async lean() { return [{ user: 'active-1', token: 'ExpoPushToken[active-member]' }]; },
         };
       },
       async deleteOne() {},
@@ -93,11 +98,72 @@ test('Expo push chat fanout excludes active members, stores inbox items, and tra
     dependencies,
   });
 
-  assert.deepEqual(userQuery._id.$nin.sort(), ['active-1', 'sender-1']);
+  assert.deepEqual(userQuery._id.$nin, ['sender-1']);
   assert.equal(inboxItems.length, 1);
-  assert.deepEqual(inboxItems[0].data, { kind: 'chat_message', messageId: 'message-1' });
+  assert.equal(String(inboxItems[0].recipient), 'active-1');
+  assert.deepEqual(inboxItems[0].data, { kind: 'chat_message', messageId: 'message-1', url: '/activities' });
   assert.deepEqual(updatedNotifications._id.$in, ['notification-0']);
-  assert.deepEqual(receiptItems, [{ ticketId: 'ticket-1', token: 'ExpoPushToken[recipient]', user: 'recipient-1' }]);
+  assert.deepEqual(receiptItems, [{ ticketId: 'ticket-1', token: 'ExpoPushToken[active-member]', user: 'active-1' }]);
+});
+
+test('app notifications reach registered native and web devices with their destination', async () => {
+  let expoMessages;
+  let webPayload;
+  let receiptItems;
+  const result = await sendAppPushNotifications([{
+    recipient: 'member-1',
+    type: 'jangi_contribution_due',
+    title: 'Your Jangi contribution is due today',
+    body: 'Your monthly contribution is due.',
+    data: { url: '/jangi' },
+  }], {
+    env: {
+      WEB_PUSH_VAPID_PUBLIC_KEY: 'public',
+      WEB_PUSH_VAPID_PRIVATE_KEY: 'private',
+    },
+    dependencies: {
+      pushDevices: {
+        find() {
+          return {
+            select() { return this; },
+            async lean() { return [{ user: 'member-1', token: 'ExpoPushToken[member]' }]; },
+          };
+        },
+        async deleteOne() {},
+      },
+      webPushSubscriptions: {
+        find() {
+          return {
+            async lean() { return [{ user: 'member-1', endpoint: 'https://push.example.test/member' }]; },
+          };
+        },
+        async deleteOne() {},
+      },
+      receipts: {
+        async insertMany(items) { receiptItems = items; },
+      },
+      sendExpoPushBatch: async (messages) => {
+        expoMessages = messages;
+        return [{ status: 'ok', id: 'reminder-ticket' }];
+      },
+      sendWebPushNotification: async (_subscription, payload) => { webPayload = payload; },
+    },
+  });
+
+  assert.equal(expoMessages[0].data.kind, 'jangi_contribution_due');
+  assert.equal(expoMessages[0].data.url, '/jangi');
+  assert.deepEqual(webPayload, {
+    kind: 'jangi_contribution_due',
+    title: 'Your Jangi contribution is due today',
+    body: 'Your monthly contribution is due.',
+    url: '/jangi',
+  });
+  assert.equal(result.acceptedRecipientIds.has('member-1'), true);
+  assert.deepEqual(receiptItems, [{
+    ticketId: 'reminder-ticket',
+    token: 'ExpoPushToken[member]',
+    user: 'member-1',
+  }]);
 });
 
 test('Expo call push fanout skips active app users and sends a high-priority incoming-call alert', async () => {

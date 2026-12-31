@@ -8,7 +8,10 @@ import WebPushSubscription from '../models/WebPushSubscription.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
-import { sendExpoPushBatch as dispatchExpoPushBatch } from '../services/expoPush.js';
+import {
+  sendAppPushNotifications as dispatchAppPushNotifications,
+  sendExpoPushBatch as dispatchExpoPushBatch,
+} from '../services/expoPush.js';
 import { isWebPushConfigured, sendWebPushNotification as dispatchWebPushNotification } from '../services/webPush.js';
 
 const pushTokenSchema = z.object({
@@ -38,8 +41,22 @@ export function createOperationsRouter(env, dependencies = {}) {
       env,
       webPushClient: dependencies.webPushClient,
     }));
+  const loadApprovedUsers = dependencies.loadApprovedUsers
+    || (() => import('../models/User.js').then(({ default: User }) => User.find({ status: 'approved' }).select('_id').lean()));
   const loadUser = dependencies.loadOperationsUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
+  const notifyApprovedMembers = async (actorId, notification) => {
+    const members = await loadApprovedUsers();
+    const recipients = members.filter((member) => String(member._id) !== String(actorId));
+    if (!recipients.length) return;
+    const records = await Notification.insertMany(recipients.map((member) => ({
+      recipient: member._id,
+      ...notification,
+    })));
+    void dispatchAppPushNotifications(records, { env, dependencies }).catch((error) => {
+      console.error('Unable to send a Jangi broadcast push notification:', error);
+    });
+  };
   const auth = requireAuth(env.JWT_ACCESS_SECRET, loadUser);
   router.use(auth);
 
@@ -49,6 +66,12 @@ export function createOperationsRouter(env, dependencies = {}) {
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
     const meeting = await Meeting.create({ ...parsed.data, createdBy: req.user._id });
     await AuditLog.create({ actor: req.user._id, action: 'meeting.create', entityType: 'Meeting', entityId: meeting._id, after: meeting.toObject(), ip: req.ip });
+    await notifyApprovedMembers(req.user._id, {
+      type: 'meeting_scheduled',
+      title: 'A Jangi meeting is scheduled',
+      body: `${meeting.title} is scheduled for ${new Date(meeting.scheduledAt).toLocaleString()}.`,
+      data: { url: '/minutes' },
+    });
     res.status(201).json(meeting);
   });
   router.patch('/meetings/:id/minutes', requirePermission('minutes:manage'), async (req, res) => {
@@ -59,6 +82,12 @@ export function createOperationsRouter(env, dependencies = {}) {
     Object.assign(meeting, parsed.data, { publishedBy: req.user._id });
     await meeting.save();
     await AuditLog.create({ actor: req.user._id, action: 'meeting.minutes.publish', entityType: 'Meeting', entityId: meeting._id, after: meeting.toObject(), ip: req.ip });
+    await notifyApprovedMembers(req.user._id, {
+      type: 'meeting_minutes_published',
+      title: 'Meeting minutes are available',
+      body: `Minutes for ${meeting.title} have been published.`,
+      data: { url: '/minutes' },
+    });
     res.json(meeting);
   });
 
@@ -67,6 +96,12 @@ export function createOperationsRouter(env, dependencies = {}) {
     const parsed = z.object({ title: z.string().min(2), body: z.string().min(3), expiresAt: z.coerce.date().optional() }).safeParse(req.body);
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
     const announcement = await Announcement.create({ ...parsed.data, createdBy: req.user._id });
+    await notifyApprovedMembers(req.user._id, {
+      type: 'announcement',
+      title: announcement.title,
+      body: announcement.body,
+      data: { url: '/activities' },
+    });
     res.status(201).json(announcement);
   });
 
@@ -89,7 +124,7 @@ export function createOperationsRouter(env, dependencies = {}) {
   });
   router.post('/notifications/push-test', async (req, res) => {
     const devices = await pushDevices.find({ user: req.user._id }).select('token').lean();
-    if (!devices.length) throw new AppError(409, 'Enable chat notifications on this device before sending a test.');
+    if (!devices.length) throw new AppError(409, 'Enable Jangi notifications on this device before sending a test.');
     const tickets = [];
     for (let offset = 0; offset < devices.length; offset += 100) {
       const batch = devices.slice(offset, offset + 100);
@@ -97,7 +132,7 @@ export function createOperationsRouter(env, dependencies = {}) {
         to: device.token,
         sound: 'default',
         title: 'Jangi notifications are working',
-        body: 'This device can receive chat alerts.',
+        body: 'This device can receive Jangi app alerts.',
         data: { kind: 'push_test' },
         channelId: 'chat-messages',
         priority: 'high',

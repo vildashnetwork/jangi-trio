@@ -51,8 +51,10 @@ test('reconciliation pre-creates each participant’s installments without a fak
   assert.equal('recordedBy' in createdOperations[0].updateOne.update.$setOnInsert, false);
 });
 
-test('Jangi emails each member once on their monthly due date', async () => {
+test('Jangi sends each member an email and push reminder once on the monthly due date', async () => {
   const reminders = [];
+  const pushReminders = [];
+  const notifications = [];
   const reminderClaims = new Set();
   const contribution = {
     _id: 'contribution-id',
@@ -90,6 +92,17 @@ test('Jangi emails each member once on their monthly due date', async () => {
     contributions,
     settings: { findOne: async () => ({ value: { dueDay: 30, dailyLateFee: 500, graceDays: 0 } }) },
     notifyMemberEmail: async (notification) => { reminders.push(notification); },
+    notifications: {
+      async create(notification) {
+        const saved = { ...notification, _id: `notification-${notifications.length}` };
+        notifications.push(saved);
+        return saved;
+      },
+    },
+    notifyMemberPush: async (notification) => {
+      pushReminders.push(notification);
+      return { acceptedRecipientIds: new Set(['member-id']) };
+    },
     now: new Date('2027-01-30T12:00:00.000Z'),
   };
 
@@ -97,6 +110,10 @@ test('Jangi emails each member once on their monthly due date', async () => {
   await reconcileJangiPaymentSchedule(options);
 
   assert.equal(reminders.length, 1);
+  assert.equal(pushReminders.length, 1);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].type, 'jangi_contribution_due');
+  assert.equal(notifications[0].data.url, '/jangi');
   assert.deepEqual(reminders[0].recipientIds, ['member-id']);
   assert.match(reminders[0].message, /7,000 FCFA is due today/);
 });

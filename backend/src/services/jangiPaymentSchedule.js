@@ -3,7 +3,9 @@ import AppSettings from '../models/AppSettings.js';
 import Contribution from '../models/Contribution.js';
 import JangiCycle from '../models/JangiCycle.js';
 import Membership from '../models/Membership.js';
+import Notification from '../models/Notification.js';
 import { createEmailNotifier } from './emailNotifications.js';
+import { sendAppPushNotifications } from './expoPush.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const POLICY_KEY = 'jangiPaymentPolicy';
@@ -70,6 +72,8 @@ export async function reconcileJangiPaymentSchedule({
   contributions = Contribution,
   settings = AppSettings,
   notifyMemberEmail,
+  notifyMemberPush,
+  notifications = Notification,
   emailUsers,
   emailFetch,
   env,
@@ -80,6 +84,7 @@ export async function reconcileJangiPaymentSchedule({
     users: emailUsers,
     fetchImpl: emailFetch,
   });
+  const notifyPush = notifyMemberPush || ((notification) => sendAppPushNotifications([notification], { env }));
   const cyclesToSchedule = await cycles.find({ status: { $in: ['active', 'completed'] } });
   for (const cycle of cyclesToSchedule) {
     if (!cycle.participants.length || !cycle.durationMonths) continue;
@@ -154,6 +159,7 @@ export async function reconcileJangiPaymentSchedule({
         { $set: { dueReminderSentAt: now } },
       );
       if (!claim.matchedCount) continue;
+      let emailSent = false;
       try {
         const sent = await notifyEmail({
           recipientIds: [String(contribution.member)],
@@ -161,18 +167,35 @@ export async function reconcileJangiPaymentSchedule({
           title: 'Your Jangi contribution is due today',
           message: `Your monthly Jangi contribution of ${Number(contribution.expectedAmount || 0).toLocaleString()} FCFA is due today${cycle.name ? ` for ${cycle.name}` : ''}.`,
         });
-        if (sent === false) {
+        emailSent = sent !== false;
+      } catch (error) {
+        console.error(`Unable to email Jangi due-date reminder for contribution ${contribution._id}:`, error);
+      }
+      try {
+        const notification = await notifications.create({
+          recipient: contribution.member,
+          type: 'jangi_contribution_due',
+          title: 'Your Jangi contribution is due today',
+          body: `Your monthly Jangi contribution of ${Number(contribution.expectedAmount || 0).toLocaleString()} FCFA is due today${cycle.name ? ` for ${cycle.name}` : ''}.`,
+          data: { url: '/jangi' },
+        });
+        const pushResult = await notifyPush(notification);
+        const pushSent = pushResult?.acceptedRecipientIds?.has(String(contribution.member))
+          || pushResult?.accepted > 0;
+        if (!emailSent && !pushSent) {
           await contributions.updateOne(
             { _id: contribution._id, dueReminderSentAt: now },
             { $unset: { dueReminderSentAt: '' } },
           );
         }
       } catch (error) {
-        await contributions.updateOne(
-          { _id: contribution._id, dueReminderSentAt: now },
-          { $unset: { dueReminderSentAt: '' } },
-        );
-        console.error(`Unable to email Jangi due-date reminder for contribution ${contribution._id}:`, error);
+        if (!emailSent) {
+          await contributions.updateOne(
+            { _id: contribution._id, dueReminderSentAt: now },
+            { $unset: { dueReminderSentAt: '' } },
+          );
+        }
+        console.error(`Unable to push Jangi due-date reminder for contribution ${contribution._id}:`, error);
       }
     }
   }
