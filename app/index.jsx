@@ -210,6 +210,12 @@ export default function Onboarding() {
       };
       const state = Array.from({ length: 4 }, () => new AuthSession.AuthRequest(stateRequestConfig).state).join('');
       const start = await api(`/auth/google/start?state=${encodeURIComponent(state)}&redirectUri=${encodeURIComponent(redirectUri)}`);
+      if (Platform.OS === 'web') {
+        window.sessionStorage.setItem('googleOAuthState', state);
+        window.location.assign(start.authorizationUrl);
+        return;
+      }
+
       const result = await WebBrowser.openAuthSessionAsync(start.authorizationUrl, redirectUri);
       if (result.type !== 'success' || !result.url) return;
 
