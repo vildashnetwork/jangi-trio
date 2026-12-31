@@ -26,6 +26,8 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   };
   useEffect(() => {
     let active = true;
+    const isAuthRoute = ['email-auth', 'password-reset'].includes(routeName)
+      || routeKey === 'auth/callback';
     const isPublicRoute = ['index', 'email-auth', 'password-reset'].includes(routeName)
       || routeKey === 'auth/callback';
     getSession().then((session) => {
@@ -37,9 +39,14 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
         destination = hasSession ? '/home' : '/';
       } else if (!hasSession && !isPublicRoute && routeName !== 'register') {
         destination = '/';
-      } else if (hasSession && session.user?.status === 'pending' && !['pending', 'register'].includes(routeName)) {
+      } else if (
+        hasSession
+        && session.user?.status === 'pending'
+        && !['pending', 'register'].includes(routeName)
+        && !isAuthRoute
+      ) {
         destination = '/pending';
-      } else if (hasSession && session.user?.status !== 'pending' && ['index', 'email-auth', 'pending'].includes(routeName)) {
+      } else if (hasSession && session.user?.status !== 'pending' && ['index', 'pending'].includes(routeName)) {
         destination = '/home';
       }
 
