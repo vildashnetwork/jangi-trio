@@ -5,7 +5,7 @@ import * as Notifications from 'expo-notifications';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Ionicons } from '@expo/vector-icons';
 import AppHeader from '../src/app-header';
-import { clearSession, getSession, getStoredItem, setStoredItem } from '../src/api';
+import { api, clearSession, getSession, getStoredItem, setStoredItem } from '../src/api';
 import { authenticateWebBiometric, disableWebBiometric } from '../src/web-biometric';
 import { ThemeProvider, useAppTheme } from '../src/theme';
 import { CelebrationProvider } from '../src/celebration';
@@ -30,7 +30,7 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
       || routeKey === 'auth/callback';
     const isPublicRoute = ['index', 'email-auth', 'password-reset'].includes(routeName)
       || routeKey === 'auth/callback';
-    getSession().then((session) => {
+    getSession().then(async (session) => {
       if (!active) return;
       const hasSession = Boolean(session.accessToken);
       let destination;
@@ -46,7 +46,11 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
         && !isAuthRoute
       ) {
         destination = '/pending';
-      } else if (hasSession && session.user?.status !== 'pending' && ['index', 'pending'].includes(routeName)) {
+      } else if (hasSession && session.user?.status !== 'pending' && routeName === 'index') {
+        await api('/auth/me');
+        if (!active) return;
+        destination = '/home';
+      } else if (hasSession && session.user?.status !== 'pending' && routeName === 'pending') {
         destination = '/home';
       }
 

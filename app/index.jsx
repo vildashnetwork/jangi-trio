@@ -10,9 +10,8 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import * as AuthSession from 'expo-auth-session';
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
-import { FontAwesome } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api, clearSession, getSession, saveSession } from '../src/api';
+import { api, clearSession, saveSession } from '../src/api';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -320,7 +319,7 @@ export default function Onboarding() {
           >
             {loading ? <ActivityIndicator color="#1F1F1F" /> : (
               <View style={styles.googleContent}>
-                <FontAwesome name="google" size={20} color="#1F1F1F" />
+                <Text style={styles.googleGlyph}>G</Text>
                 <Text style={styles.googleText}>Continue with Google</Text>
               </View>
             )}
@@ -365,6 +364,7 @@ const styles = StyleSheet.create({
   button: { backgroundColor: gold, borderRadius: 999, minHeight: 62, alignItems: 'center', justifyContent: 'center' },
   googleButton: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#747775' },
   googleContent: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
+  googleGlyph: { color: '#4285F4', fontSize: 21, fontWeight: '900' },
   googleText: { color: '#1F1F1F', fontSize: 18, fontWeight: '500' },
   outline: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: gold },
   pressed: { transform: [{ scale: 0.97 }] },
