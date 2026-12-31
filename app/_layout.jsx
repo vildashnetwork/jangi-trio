@@ -36,7 +36,7 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
         <Text style={[styles.lockTitle, { color: colors.text }]}>Unlock Jangi Management</Text>
         <Text style={[styles.lockDescription, { color: colors.muted }]}>
           {Platform.OS === 'web'
-            ? 'Verify with Face ID, Windows Hello, or the device check offered by your browser (a PIN may be offered). Your face data stays on your device.'
+            ? 'Face ID is used first when supported. Your device controls fallback, such as a PIN; your face data stays on your device.'
             : 'Verify with your device biometrics to access the app.'}
         </Text>
         {unlockError ? <Text style={[styles.lockError, { color: colors.danger }]}>{unlockError}</Text> : null}

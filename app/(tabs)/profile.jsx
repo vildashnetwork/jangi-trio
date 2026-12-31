@@ -499,10 +499,10 @@ export default function Profile() {
           <View style={styles.flex}>
             <Heading
               icon={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'}
-              title={Platform.OS === 'web' ? 'Face ID / device passkey' : 'Biometric unlock'}
+              title={Platform.OS === 'web' ? 'Face ID first (when available)' : 'Biometric unlock'}
               note={available
                 ? Platform.OS === 'web'
-                  ? 'Uses Face ID, Windows Hello, or the device check offered by your browser (a PIN may be offered). Face data stays on your device.'
+                  ? "Uses the browser's device passkey. Face ID is used when supported; your device controls fallback, such as a PIN."
                   : 'Use your device security'
                 : Platform.OS === 'web'
                   ? 'Requires HTTPS and a browser with device passkey support'
