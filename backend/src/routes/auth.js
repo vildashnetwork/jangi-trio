@@ -92,9 +92,27 @@ async function sendPasswordResetEmail(fetchImpl, env, email, resetUrl) {
   if (!response.ok) throw new Error(`Brevo email request failed with status ${response.status}`);
 }
 
-function isAllowedAppRedirect(uri, configuredUri) {
+function isAllowedAppRedirect(uri, configuredUri, corsOrigin = '') {
   const allowedUris = configuredUri.split(',').map((value) => value.trim()).filter(Boolean);
-  if (allowedUris.includes(uri)) return true;
+  const webCallbackUris = corsOrigin.split(',').flatMap((origin) => {
+    let parsedOrigin;
+    try {
+      parsedOrigin = new URL(origin.trim());
+    } catch {
+      return [];
+    }
+    if (
+      !['http:', 'https:'].includes(parsedOrigin.protocol)
+      || parsedOrigin.pathname !== '/'
+      || parsedOrigin.search
+      || parsedOrigin.hash
+      || parsedOrigin.username
+      || parsedOrigin.password
+    ) return [];
+    parsedOrigin.pathname = '/auth/callback';
+    return [parsedOrigin.toString()];
+  });
+  if (allowedUris.includes(uri) || webCallbackUris.includes(uri)) return true;
   let redirect;
   try {
     redirect = new URL(uri);
@@ -323,7 +341,7 @@ export function createAuthRouter(env, {
       redirectUri: z.string().min(1).max(500),
     }).safeParse(req.query);
     if (!parsed.success) throw new AppError(400, 'OAuth state and app callback URI are required');
-    if (!isAllowedAppRedirect(parsed.data.redirectUri, env.GOOGLE_APP_REDIRECT_URI)) {
+    if (!isAllowedAppRedirect(parsed.data.redirectUri, env.GOOGLE_APP_REDIRECT_URI, env.CORS_ORIGIN)) {
       throw new AppError(400, 'App callback URI is not allowed');
     }
     const providerState = jwt.sign({
@@ -464,7 +482,7 @@ export function createGoogleCallbackRouter(env, {
     if (
       state.type !== 'google-oauth-state'
       || typeof state.redirectUri !== 'string'
-      || !isAllowedAppRedirect(state.redirectUri, env.GOOGLE_APP_REDIRECT_URI)
+      || !isAllowedAppRedirect(state.redirectUri, env.GOOGLE_APP_REDIRECT_URI, env.CORS_ORIGIN)
       || typeof state.nonce !== 'string'
     ) {
       throw new AppError(400, 'Google callback state is invalid');

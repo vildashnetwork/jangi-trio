@@ -16,7 +16,7 @@ const schema = z.object({
   GOOGLE_CLIENT_IDS: z.string().default(''),
   GOOGLE_CLIENT_ID: z.string().default(''),
   GOOGLE_CLIENT_SECRET: z.string().default(''),
-  GOOGLE_REDIRECT_URI: z.string().default('https://jangi-trio.onrender.com/api/google/callback'),
+  GOOGLE_REDIRECT_URI: z.string().default('https://auth.trio.vildashnetwork.com/api/google/callback'),
   GOOGLE_APP_REDIRECT_URI: z.string().default('jangi://auth/callback'),
   BREVO_API_KEY: optionalConfigString(z.string().trim().min(1)),
   BREVO_SENDER_EMAIL: z.string().email().default('wicikimedia@gmail.com'),

@@ -150,15 +150,15 @@ test('Google OAuth start allows Expo Go callbacks but rejects arbitrary redirect
   }
 });
 
-test('Google OAuth start allows configured web and native callbacks', async () => {
+test('Google OAuth start allows web callbacks on configured origins and native callbacks', async () => {
   const server = createApp({
     NODE_ENV: 'test',
-    CORS_ORIGIN: 'http://a',
+    CORS_ORIGIN: 'https://jangi-management-web.onrender.com',
     JWT_ACCESS_SECRET: secret,
     GOOGLE_CLIENT_ID: 'web-client.apps.googleusercontent.com',
     GOOGLE_CLIENT_SECRET: 'test-secret',
     GOOGLE_REDIRECT_URI: 'https://jangi-trio.onrender.com/api/google/callback',
-    GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback, https://jangi-management-web.onrender.com/auth/callback',
+    GOOGLE_APP_REDIRECT_URI: 'jangi://auth/callback',
   }).listen(0);
   try {
     const base = `http://localhost:${server.address().port}/api/auth/google/start?state=${'A'.repeat(40)}&redirectUri=`;
