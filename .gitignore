@@ -2,13 +2,14 @@
 
 # dependencies
 node_modules/
-
+backend/.env
+.env
 # Expo
 .expo/
 dist/
 web-build/
 expo-env.d.ts
-
+/dist-signed-state-check
 # Native
 .kotlin/
 *.orig.*
