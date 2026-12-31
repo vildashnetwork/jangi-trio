@@ -1,16 +1,16 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '../src/api';
+import { useCelebration } from '../src/celebration';
 import { formatFCFA } from '../src/components';
+import { useAppTheme } from '../src/theme';
 
-const NIGHT = '#0D0610', WINE = '#4A1238', GOLD = '#E9B44C', LIGHT = '#FFF4EA', SOFT = '#B8A6B6', RED = '#FF9A9A', GREEN = '#8CE6AC';
-const SURFACE = '#1C0D20', BORDER = '#3A293D', PALE = '#281A2C';
 const STEPS = ['Scheduled', 'Roster', 'Active', 'Draws'];
-const TABS = ['Cycles', 'Roster', 'Payments', 'Payout schedule', 'Members', 'Payment rules'];
+const TABS = ['Cycles', 'Roster', 'Payments', 'Payout schedule', 'Members', 'Payment rules', 'Savings'];
 
 const objectId = (value) => String(value?._id || value);
 const dateInputValue = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -29,6 +29,8 @@ function getNextJangiPayoutPosition(cycle, payouts) {
 }
 
 function Button({ label, onPress, disabled, variant = 'gold' }) {
+  const { colors, mode } = useAppTheme();
+  const s = useMemo(() => makeStyles(colors, mode), [colors, mode]);
   const variantStyle = variant === 'danger' ? s.dangerButton : variant === 'outline' ? s.outlineButton : s.primaryButton;
   return (
     <Pressable
@@ -38,18 +40,21 @@ function Button({ label, onPress, disabled, variant = 'gold' }) {
       accessibilityState={{ disabled }}
       style={({ pressed }) => [s.button, variantStyle, disabled && s.disabled, pressed && s.pressed]}
     >
-      <Text style={[s.buttonText, variant === 'outline' && s.outlineButtonText, variant === 'danger' && s.dangerButtonText]}>{label}</Text>
+      <Text style={[s.buttonText, { color: variant === 'outline' ? colors.accent : mode === 'dark' ? colors.text : '#FFFFFF' }, variant === 'danger' && s.dangerButtonText]}>{label}</Text>
     </Pressable>
   );
 }
 
-const Avatar = ({ name }) => (
-  <View style={s.avatar}>
-    <Text style={s.avatarText}>{initials(name)}</Text>
-  </View>
-);
+const Avatar = ({ name }) => {
+  const { colors } = useAppTheme();
+  const s = useMemo(() => makeStyles(colors), [colors]);
+  return <View style={s.avatar}><Text style={[s.avatarText, { color: colors.accent }]}>{initials(name)}</Text></View>;
+};
 
 export default function JangiAdmin() {
+  const { colors, mode } = useAppTheme();
+  const { showCelebration } = useCelebration();
+  const s = useMemo(() => makeStyles(colors, mode), [colors, mode]);
   const insets = useSafeAreaInsets();
   const [isAdmin, setIsAdmin] = useState(false);
   const [cycles, setCycles] = useState([]);
@@ -79,6 +84,8 @@ export default function JangiAdmin() {
   const [reference, setReference] = useState('');
   const [paymentDueDay, setPaymentDueDay] = useState('30');
   const [dailyLateFee, setDailyLateFee] = useState('500');
+  const [savingsAdminData, setSavingsAdminData] = useState({ accounts: [], pendingDeposits: [] });
+  const [savingsPayoutAmounts, setSavingsPayoutAmounts] = useState({});
 
   const load = useCallback(async () => {
     setError('');
@@ -87,13 +94,14 @@ export default function JangiAdmin() {
       const admin = user?.permissions?.includes('*') || user?.roles?.includes('president_admin');
       setIsAdmin(Boolean(admin));
       if (!admin) return;
-      const [cycleList, eligible, payments, pendingAccounts, payoutList, paymentPolicy] = await Promise.all([
+      const [cycleList, eligible, payments, pendingAccounts, payoutList, paymentPolicy, savingsData] = await Promise.all([
         api('/jangi/cycles'),
         api('/jangi/eligible-members'),
         api('/contributions?scope=all'),
         api('/admin/members?status=pending'),
         api('/payouts?scope=all'),
         api('/admin/settings/jangiPaymentPolicy'),
+        api('/savings/admin'),
       ]);
       setCycles(cycleList);
       setMembers(eligible);
@@ -102,6 +110,7 @@ export default function JangiAdmin() {
       setPayouts(payoutList);
       setPaymentDueDay(String(paymentPolicy.dueDay));
       setDailyLateFee(String(paymentPolicy.dailyLateFee));
+      setSavingsAdminData(savingsData);
       setSelectedCycleId((current) => (
         cycleList.some((c) => c._id === current)
           ? current
@@ -154,7 +163,7 @@ export default function JangiAdmin() {
     ? (allDrawn ? 4 : 3)
     : cycle.status !== 'planned' ? 4 : !cycle.rosterLockedAt ? 1 : 2;
 
-  const perform = async (action, message) => {
+  const perform = async (action, message, celebration) => {
     setBusy(true);
     setError('');
     setNotice('');
@@ -162,6 +171,7 @@ export default function JangiAdmin() {
       await action();
       await load();
       setNotice(message);
+      if (celebration) showCelebration(celebration);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -297,7 +307,11 @@ export default function JangiAdmin() {
       run: (disbursementReference) => perform(() => api(`/payouts/${payout._id}/disburse`, {
         method: 'POST',
         body: JSON.stringify({ disbursementReference }),
-      }), 'Payout confirmed and recorded as paid.'),
+      }), 'Payout confirmed and recorded as paid.', {
+        title: 'Payout confirmed!',
+        message: `${payout.member?.name || 'The member'}’s Jangi payout has been confirmed.`,
+        amount: payout.amount,
+      }),
     });
   };
 
@@ -323,7 +337,11 @@ export default function JangiAdmin() {
       run: (text) => perform(() => api(`/contributions/${payment._id}/verify`, {
         method: 'POST',
         body: JSON.stringify(approve ? { decision, note: 'Verified by the Jangi admin.' } : { decision, reason: text }),
-      }), approve ? 'Contribution approved.' : 'Contribution rejected.'),
+      }), approve ? 'Contribution approved.' : 'Contribution rejected.', approve ? {
+        title: 'Payment confirmed!',
+        message: `${payment.member?.name || 'The member'}’s Jangi contribution was confirmed.`,
+        amount: payment.amountPaid,
+      } : null),
     });
   };
 
@@ -352,6 +370,49 @@ export default function JangiAdmin() {
     });
   }, 'Monthly payment rules saved.');
 
+  const reviewSavingsDeposit = (transaction, decision) => {
+    const approve = decision === 'confirmed';
+    setConfirm({
+      title: approve ? 'Confirm savings payment?' : 'Reject savings payment?',
+      body: `${transaction.member?.name || 'Member'} submitted ${formatFCFA(transaction.amount)}${transaction.reference ? ` · Reference ${transaction.reference}` : ''}. ${approve ? 'Confirm only after verifying that the money arrived.' : 'The amount will not be added to their available balance.'}`,
+      action: approve ? 'Confirm payment' : 'Reject payment',
+      run: () => perform(() => api(`/savings/transactions/${transaction._id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, note: approve ? 'Verified by the savings admin.' : 'Payment could not be verified.' }),
+      }), approve ? 'Savings payment confirmed and added to the member balance.' : 'Savings payment rejected.', approve ? {
+        title: 'Payment confirmed!',
+        message: `${transaction.member?.name || 'The member'}’s savings payment was confirmed.`,
+        amount: transaction.amount,
+      } : null),
+    });
+  };
+
+  const issueSavingsPayout = (account) => {
+    const amount = Number(savingsPayoutAmounts[objectId(account.member)]);
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > account.balance) {
+      setError('Payout must be a positive whole FCFA amount within this member’s available savings.');
+      return;
+    }
+    setReference('');
+    setConfirm({
+      title: 'Record savings payout?',
+      body: `After sending ${formatFCFA(amount)} to ${account.member.name}, confirm here to deduct it from their available savings balance.`,
+      action: 'Confirm payout sent',
+      needsReference: true,
+      run: (referenceValue) => perform(async () => {
+        await api('/savings/payouts', {
+          method: 'POST',
+          body: JSON.stringify({ memberId: objectId(account.member), amount, reference: referenceValue }),
+        });
+        setSavingsPayoutAmounts((current) => ({ ...current, [objectId(account.member)]: '' }));
+      }, 'Savings payout recorded and balance updated.', {
+        title: 'Savings payout confirmed!',
+        message: `${account.member.name}’s savings withdrawal has been recorded.`,
+        amount,
+      }),
+    });
+  };
+
   const openDatePicker = () => {
     const value = parseDateInput(startDate);
     const activeEdit = editingCycle && cycle.status === 'active';
@@ -368,7 +429,7 @@ export default function JangiAdmin() {
   if (!loading && !isAdmin) {
     return (
       <View style={[s.page, s.centered]}>
-        <Ionicons name={error ? 'alert-circle' : 'lock-closed'} size={56} color={GOLD} />
+        <Ionicons name={error ? 'alert-circle' : 'lock-closed'} size={56} color={colors.accent} />
         <Text style={s.title}>{error ? 'Unable to load' : 'Admin only'}</Text>
         <Text style={s.helper}>{error || 'Jangi settings are available to the administrator only.'}</Text>
         {error ? <Button label="Try again" onPress={load} /> : null}
@@ -378,13 +439,17 @@ export default function JangiAdmin() {
   }
 
   return (
-    <View style={s.page}>
+    <KeyboardAvoidingView
+      style={s.page}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={0}
+    >
       <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
         contentContainerStyle={[s.scrollContent, { paddingBottom: insets.bottom + 32 }]}
-        refreshControl={<RefreshControl refreshing={refreshing} tintColor={GOLD} progressViewOffset={insets.top} onRefresh={() => { setRefreshing(true); load(); }} />}>
-        <View style={[s.hero, { paddingTop: insets.top + 12 }]}>
+        refreshControl={<RefreshControl refreshing={refreshing} tintColor={colors.accent} onRefresh={() => { setRefreshing(true); load(); }} />}>
+        <View style={[s.hero, { paddingTop: 12 }]}>
           <Pressable onPress={() => router.back()} style={s.back} accessibilityRole="button" accessibilityLabel="Go back">
-            <Ionicons name="arrow-back" size={20} color={LIGHT} />
+            <Ionicons name="arrow-back" size={20} color={mode === 'dark' ? colors.text : '#FFFFFF'} />
           </Pressable>
           <Text style={s.eyebrow}>JANGI ADMINISTRATION</Text>
           <Text style={s.title}>Control room</Text>
@@ -407,14 +472,14 @@ export default function JangiAdmin() {
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.tabs}>
             {TABS.map((label, i) => (
               <Pressable key={label} onPress={() => setTab(i)} style={[s.tab, tab === i && s.tabOn]} accessibilityRole="tab" accessibilityState={{ selected: tab === i }}>
-                <Text style={[s.tabText, tab === i && { color: LIGHT }]}>
+                <Text style={[s.tabText, tab === i && { color: mode === 'dark' ? colors.text : '#FFFFFF' }]}>
                   {label}{i === 2 && pending.length ? ` (${pending.length})` : i === 4 && pendingAccounts.length ? ` (${pendingAccounts.length})` : ''}
                 </Text>
               </Pressable>
             ))}
           </ScrollView>
 
-          {loading ? <ActivityIndicator color={GOLD} size="large" /> : (
+          {loading ? <ActivityIndicator color={colors.accent} size="large" /> : (
             <View style={s.contentStack}>
               {[0, 1, 3].includes(tab) && cycles.length > 0 && (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.cycleList}>
@@ -525,7 +590,7 @@ export default function JangiAdmin() {
                         .sort((a, b) => new Date(b.paymentDate || b.createdAt).getTime() - new Date(a.paymentDate || a.createdAt).getTime())
                         .map((payment) => {
                           const paymentDate = payment.paymentDate || payment.createdAt;
-                          const statusColor = payment.status === 'confirmed' ? GREEN : payment.status === 'rejected' ? RED : GOLD;
+                          const statusColor = payment.status === 'confirmed' ? colors.success : payment.status === 'rejected' ? colors.danger : colors.accent;
                           return (
                             <View key={payment._id} style={s.paymentRecord}>
                               <View style={s.row}>
@@ -560,7 +625,7 @@ export default function JangiAdmin() {
                                 </Text>
                               ) : null}
                               {payment.adminNote ? <Text style={s.helper}>Admin note: {payment.adminNote}</Text> : null}
-                              {payment.rejectionReason ? <Text style={[s.helper, { color: RED }]}>Rejection reason: {payment.rejectionReason}</Text> : null}
+                              {payment.rejectionReason ? <Text style={[s.helper, { color: colors.danger }]}>Rejection reason: {payment.rejectionReason}</Text> : null}
                             </View>
                           );
                         }) : <Text style={s.helper}>No contribution payments have been submitted for this cycle.</Text>}
@@ -577,10 +642,10 @@ export default function JangiAdmin() {
 
                   <View style={s.card}>
                     <Text style={s.section}>{editingCycle ? 'Edit cycle' : 'Schedule a cycle'}</Text>
-                    <TextInput value={cycleName} onChangeText={setCycleName} placeholder={editingCycle ? 'Cycle name' : 'Cycle name, e.g. January 2027 Jangi'} placeholderTextColor={SOFT} accessibilityLabel="Cycle name" style={s.input} />
+                    <TextInput value={cycleName} onChangeText={setCycleName} placeholder={editingCycle ? 'Cycle name' : 'Cycle name, e.g. January 2027 Jangi'} placeholderTextColor={colors.muted} accessibilityLabel="Cycle name" style={s.input} />
                     <Pressable onPress={openDatePicker} disabled={busy || (editingCycle && cycleHasActivity)} style={[s.input, s.between, editingCycle && cycleHasActivity && s.disabled]} accessibilityRole="button" accessibilityLabel={`Start date, ${startDate}`}>
                       <Text style={s.name}>Starts {startDate}</Text>
-                      <Ionicons name="calendar-outline" size={20} color={GOLD} />
+                      <Ionicons name="calendar-outline" size={20} color={colors.accent} />
                     </Pressable>
                     <Text style={s.helper}>
                       {editingCycle && cycleHasActivity
@@ -606,7 +671,7 @@ export default function JangiAdmin() {
                     <>
                       {available.length > 0 && (
                         <>
-                          <TextInput value={search} onChangeText={setSearch} placeholder="Search name or email" placeholderTextColor={SOFT} autoCapitalize="none" accessibilityLabel="Search members" style={s.input} />
+                          <TextInput value={search} onChangeText={setSearch} placeholder="Search name or email" placeholderTextColor={colors.muted} autoCapitalize="none" accessibilityLabel="Search members" style={s.input} />
                           <Pressable onPress={() => {
                             const ids = shown.map(objectId);
                             setSelectedMemberIds((cur) => (allShownSelected ? cur.filter((id) => !ids.includes(id)) : [...new Set([...cur, ...ids])]));
@@ -626,7 +691,7 @@ export default function JangiAdmin() {
                               <Text style={s.name}>{m.name}</Text>
                               <Text style={s.helper}>{m.plan?.name || 'Jangi plan'} · {m.email}</Text>
                             </View>
-                            <Ionicons name={on ? 'checkmark-circle' : 'ellipse-outline'} size={26} color={on ? GOLD : SOFT} />
+                            <Ionicons name={on ? 'checkmark-circle' : 'ellipse-outline'} size={26} color={on ? colors.accent : colors.muted} />
                           </Pressable>
                         );
                       })}
@@ -694,7 +759,7 @@ export default function JangiAdmin() {
                             <Text style={s.name}>{draw.member?.name || 'Member'}</Text>
                             <Text style={s.helper}>Payout position {draw.position}</Text>
                           </View>
-                          {payout ? <Text style={[s.paymentStatus, { color: payout.status === 'disbursed' ? GREEN : GOLD }]}>{payout.status}</Text> : null}
+                          {payout ? <Text style={[s.paymentStatus, { color: payout.status === 'disbursed' ? colors.success : colors.accent }]}>{payout.status}</Text> : null}
                         </View>
                         {payout ? (
                           <>
@@ -732,14 +797,14 @@ export default function JangiAdmin() {
                               value={payoutDraft.amount}
                               onChangeText={(amount) => setPayoutDraft((current) => current && ({ ...current, amount }))}
                               placeholder="Payout amount in FCFA"
-                              placeholderTextColor={SOFT}
+                              placeholderTextColor={colors.muted}
                               keyboardType="number-pad"
                               accessibilityLabel={`Payout amount for ${draw.member?.name || 'member'}`}
                               style={s.input}
                             />
                             <Pressable onPress={openPayoutDatePicker} style={[s.input, s.between]} accessibilityRole="button">
                               <Text style={s.name}>Scheduled {payoutDraft.scheduledDate.toLocaleDateString()}</Text>
-                              <Ionicons name="calendar-outline" size={20} color={GOLD} />
+                              <Ionicons name="calendar-outline" size={20} color={colors.accent} />
                             </Pressable>
                             <View style={s.actions}>
                               <View style={s.flex}><Button label="Save payout" disabled={busy} onPress={savePayoutSchedule} /></View>
@@ -807,7 +872,7 @@ export default function JangiAdmin() {
                     value={paymentDueDay}
                     onChangeText={(value) => setPaymentDueDay(value.replace(/\D/g, ''))}
                     placeholder="30"
-                    placeholderTextColor={SOFT}
+                    placeholderTextColor={colors.muted}
                     keyboardType="number-pad"
                     accessibilityLabel="Monthly payment due day"
                     style={s.input}
@@ -817,7 +882,7 @@ export default function JangiAdmin() {
                     value={dailyLateFee}
                     onChangeText={(value) => setDailyLateFee(value.replace(/\D/g, ''))}
                     placeholder="500"
-                    placeholderTextColor={SOFT}
+                    placeholderTextColor={colors.muted}
                     keyboardType="number-pad"
                     accessibilityLabel="Daily late fee in FCFA"
                     style={s.input}
@@ -826,16 +891,100 @@ export default function JangiAdmin() {
                   <Button label="Save payment rules" disabled={busy} onPress={savePaymentPolicy} />
                 </View>
               )}
+
+              {tab === 6 && (
+                <View style={s.contentStack}>
+                  <View style={s.card}>
+                    <Text style={s.section}>Savings payment approvals</Text>
+                    <Text style={s.helper}>Member-submitted savings do not change balances until verified here.</Text>
+                    {savingsAdminData.pendingDeposits.length ? savingsAdminData.pendingDeposits.map((transaction) => (
+                      <View key={transaction._id} style={s.paymentRecord}>
+                        <View style={s.between}>
+                          <Text style={s.name}>{transaction.member?.name || 'Member'}</Text>
+                          <Text style={s.paymentAmount}>{formatFCFA(transaction.amount)}</Text>
+                        </View>
+                        <Text style={s.helper}>{transaction.member?.email || ''} · Submitted {new Date(transaction.createdAt).toLocaleString()}</Text>
+                        {transaction.reference ? <Text style={s.helper}>Reference: {transaction.reference}</Text> : null}
+                        {transaction.note ? <Text style={s.helper}>{transaction.note}</Text> : null}
+                        {transaction.evidenceUrl ? <Text style={s.helper}>Evidence: {transaction.evidenceUrl}</Text> : null}
+                        <View style={s.actions}>
+                          <Button label="Confirm received" disabled={busy} onPress={() => reviewSavingsDeposit(transaction, 'confirmed')} />
+                          <Button label="Reject" variant="danger" disabled={busy} onPress={() => reviewSavingsDeposit(transaction, 'rejected')} />
+                        </View>
+                      </View>
+                    )) : <Text style={s.helper}>No savings payments are waiting for confirmation.</Text>}
+                  </View>
+
+                  <View style={s.card}>
+                    <Text style={s.section}>Savings by member</Text>
+                    <Text style={s.helper}>Payouts are limited to the member’s available balance. Record a payout after sending the transfer.</Text>
+                    {savingsAdminData.accounts.length ? savingsAdminData.accounts.map((account) => (
+                      <View key={objectId(account.member)} style={s.paymentRecord}>
+                        <View style={s.row}>
+                          <Avatar name={account.member.name} />
+                          <View style={s.flex}>
+                            <Text style={s.name}>{account.member.name}</Text>
+                            <Text style={s.helper}>{account.member.email}</Text>
+                          </View>
+                        </View>
+                        <View style={s.financialGrid}>
+                          <View style={s.financialMetric}>
+                            <Text style={s.financialLabel}>AVAILABLE SAVINGS</Text>
+                            <Text style={s.financialValue}>{formatFCFA(account.balance)}</Text>
+                          </View>
+                          <View style={s.financialMetric}>
+                            <Text style={s.financialLabel}>CONFIRMED DEPOSITS</Text>
+                            <Text style={s.financialValue}>{formatFCFA(account.totalDeposits)}</Text>
+                          </View>
+                          <View style={s.financialMetric}>
+                            <Text style={s.financialLabel}>PAID OUT</Text>
+                            <Text style={s.financialValue}>{formatFCFA(account.totalWithdrawals)}</Text>
+                          </View>
+                        </View>
+                        <TextInput
+                          value={savingsPayoutAmounts[objectId(account.member)] || ''}
+                          onChangeText={(value) => setSavingsPayoutAmounts((current) => ({ ...current, [objectId(account.member)]: value.replace(/\D/g, '') }))}
+                          placeholder="Savings payout amount (FCFA)"
+                          placeholderTextColor={colors.muted}
+                          keyboardType="number-pad"
+                          accessibilityLabel={`Savings payout amount for ${account.member.name}`}
+                          style={s.input}
+                        />
+                        <Button
+                          label="Record payout sent"
+                          disabled={busy || !Number(savingsPayoutAmounts[objectId(account.member)]) || Number(savingsPayoutAmounts[objectId(account.member)]) > account.balance}
+                          onPress={() => issueSavingsPayout(account)}
+                        />
+                      </View>
+                    )) : <Text style={s.helper}>No approved members found.</Text>}
+                  </View>
+
+                  <View style={s.card}>
+                    <Text style={s.section}>Recent savings activity</Text>
+                    {savingsAdminData.recentTransactions?.length ? savingsAdminData.recentTransactions.map((transaction) => (
+                      <View key={transaction._id} style={s.paymentRecord}>
+                        <View style={s.between}>
+                          <Text style={s.name}>{transaction.member?.name || 'Member'} · {transaction.type}</Text>
+                          <Text style={s.paymentAmount}>{formatFCFA(transaction.amount)}</Text>
+                        </View>
+                        <Text style={s.helper}>{transaction.status} · {new Date(transaction.createdAt).toLocaleString()}</Text>
+                        {transaction.reference ? <Text style={s.helper}>Reference: {transaction.reference}</Text> : null}
+                        {transaction.recordedBy?.name ? <Text style={s.helper}>Recorded by {transaction.recordedBy.name}</Text> : null}
+                      </View>
+                    )) : <Text style={s.helper}>No savings activity recorded.</Text>}
+                  </View>
+                </View>
+              )}
             </View>
           )}
         </View>
       </ScrollView>
 
       {error || notice ? (
-        <Pressable onPress={() => { setError(''); setNotice(''); }} style={[s.toast, { bottom: insets.bottom + 16, borderColor: error ? RED : GREEN }]} accessibilityRole="alert">
-          <Ionicons name={error ? 'alert-circle' : 'checkmark-circle'} size={24} color={error ? RED : GREEN} />
+        <Pressable onPress={() => { setError(''); setNotice(''); }} style={[s.toast, { bottom: insets.bottom + 16, borderColor: error ? colors.danger : colors.success }]} accessibilityRole="alert">
+          <Ionicons name={error ? 'alert-circle' : 'checkmark-circle'} size={24} color={error ? colors.danger : colors.success} />
           <Text style={[s.name, s.flex]}>{error || notice}</Text>
-          <Ionicons name="close" size={18} color={SOFT} />
+          <Ionicons name="close" size={18} color={colors.muted} />
         </Pressable>
       ) : null}
 
@@ -850,7 +999,7 @@ export default function JangiAdmin() {
                 value={reference}
                 onChangeText={setReference}
                 placeholder="Transfer or receipt reference"
-                placeholderTextColor={SOFT}
+                placeholderTextColor={colors.muted}
                 accessibilityLabel="Disbursement reference"
                 style={s.input}
               />
@@ -879,7 +1028,7 @@ export default function JangiAdmin() {
                 value={pendingDate}
                 mode="date"
                 display="spinner"
-                themeVariant="dark"
+                themeVariant={mode}
                 minimumDate={editingCycle && cycle.status === 'active' ? undefined : startOfToday()}
                 maximumDate={editingCycle && cycle.status === 'active' ? new Date() : undefined}
                 onValueChange={(_e, d) => setPendingDate(d)}
@@ -900,7 +1049,7 @@ export default function JangiAdmin() {
                 value={payoutPendingDate}
                 mode="date"
                 display="spinner"
-                themeVariant="dark"
+                themeVariant={mode}
                 minimumDate={startOfToday()}
                 onValueChange={(_event, date) => {
                   if (date) setPayoutPendingDate(date);
@@ -915,11 +1064,23 @@ export default function JangiAdmin() {
           </View>
         </Modal>
       )}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
-const s = StyleSheet.create({
+const makeStyles = (colors, mode = 'dark') => {
+  const NIGHT = colors.background;
+  const WINE = colors.burgundy;
+  const GOLD = colors.accent;
+  const LIGHT = colors.text;
+  const SOFT = colors.muted;
+  const RED = colors.danger;
+  const GREEN = colors.success;
+  const SURFACE = colors.surface;
+  const BORDER = colors.border;
+  const PALE = mode === 'dark' ? '#281A2C' : '#F5EFF0';
+
+  return StyleSheet.create({
   page: { flex: 1, backgroundColor: NIGHT },
   flex: { flex: 1 },
   centered: { justifyContent: 'center', alignItems: 'stretch', padding: 24, gap: 16 },
@@ -986,6 +1147,7 @@ const s = StyleSheet.create({
   disabled: { opacity: 0.48 },
   pressed: { opacity: 0.82 },
   toast: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14, borderRadius: 14, borderWidth: 1, backgroundColor: SURFACE, elevation: 4 },
-  overlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.72)' },
+  overlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: colors.overlay },
   sheet: { padding: 22, paddingBottom: 32, gap: 12, borderTopLeftRadius: 20, borderTopRightRadius: 20, backgroundColor: SURFACE, borderWidth: 1, borderColor: BORDER },
-});
+  });
+};

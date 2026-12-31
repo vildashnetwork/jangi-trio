@@ -1,17 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { api, getSession } from '../../src/api';
+import { useCelebration } from '../../src/celebration';
 import { formatFCFA, ScreenState } from '../../src/components';
-import { palette } from '../../src/theme';
+import { useAppTheme } from '../../src/theme';
 
-const NIGHT = '#0D0610';
-const LIGHT = '#FFF4EA';
-const GLOW = '#FFE3C2';
-const SOFT = '#B8A6B6';
-const ROSE = palette.rose || '#C2587A';
 const TONES = {
   pending: '#FFC66B',
   submitted: '#FFC66B',
@@ -29,7 +25,90 @@ const STATUS_LABELS = {
   disbursed: 'Received',
 };
 
+function JangiBannerVideo({ uri }) {
+  const player = useVideoPlayer(uri);
+  useEffect(() => {
+    player.muted = true;
+    player.loop = true;
+    player.play();
+    return () => player.pause();
+  }, [player]);
+  return <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover" playsInline />;
+}
+
+function JangiGalleryCarousel() {
+  const [posts, setPosts] = useState([]);
+  const [page, setPage] = useState(0);
+  const [frame, setFrame] = useState({ width: 0, height: 0 });
+  const [focused, setFocused] = useState(false);
+  const scrollRef = useRef(null);
+
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+
+  useEffect(() => {
+    let active = true;
+    api('/gallery')
+      .then((result) => { if (active) setPosts(result.posts || []); })
+      .catch((error) => console.error('Unable to load Jangi gallery carousel:', error));
+    return () => { active = false; };
+  }, []);
+
+  const slides = posts.flatMap((post) => {
+    const media = Array.isArray(post.media) && post.media.length ? post.media : [post];
+    return media
+      .filter((item) => item?.mediaUrl && ['image', 'video'].includes(item.mediaType))
+      .map((item, index) => ({ id: `${post._id}-${index}`, item }));
+  }).slice(0, 10);
+
+  useEffect(() => {
+    if (!focused || slides.length < 2 || !frame.width) return undefined;
+    const timer = setTimeout(() => {
+      const next = (page + 1) % slides.length;
+      scrollRef.current?.scrollTo({ x: next * frame.width, animated: true });
+      setPage(next);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [focused, frame.width, page, slides.length]);
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={(event) => {
+      const { width, height } = event.nativeEvent.layout;
+      setFrame((current) => current.width === width && current.height === height ? current : { width, height });
+    }}>
+      {frame.width > 0 && slides.length > 0 ? (
+        <ScrollView
+          ref={scrollRef}
+          style={StyleSheet.absoluteFill}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={32}
+          onMomentumScrollEnd={(event) => setPage(Math.max(0, Math.min(slides.length - 1, Math.round(event.nativeEvent.contentOffset.x / frame.width))))}
+        >
+          {slides.map(({ id, item }, index) => (
+            <View key={id} style={{ width: frame.width, height: frame.height }}>
+              {item.mediaType === 'video'
+                ? focused && page === index
+                  ? <JangiBannerVideo uri={item.mediaUrl} />
+                  : item.thumbnailUrl
+                    ? <Image source={{ uri: item.thumbnailUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                    : <View style={[StyleSheet.absoluteFill, { backgroundColor: '#17121D' }]} />
+                : <Image source={{ uri: item.mediaUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+      <LinearGradient colors={['rgba(5,3,6,0.68)', 'rgba(5,3,6,0.82)']} style={StyleSheet.absoluteFill} />
+    </View>
+  );
+}
+
 function Field({ label, big, ...props }) {
+  const { colors } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors), [colors]);
   const [focused, setFocused] = useState(false);
   return (
     <View style={[styles.field, focused && styles.fieldFocused]}>
@@ -37,8 +116,8 @@ function Field({ label, big, ...props }) {
       <TextInput
         {...props}
         accessibilityLabel={label}
-        placeholderTextColor="#76657A"
-        selectionColor={GLOW}
+        placeholderTextColor={colors.muted}
+        selectionColor={colors.accent}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         style={[styles.input, big && styles.bigInput]}
@@ -48,7 +127,9 @@ function Field({ label, big, ...props }) {
 }
 
 export default function Jangi() {
-  const insets = useSafeAreaInsets();
+  const { colors, mode } = useAppTheme();
+  const { showCelebration } = useCelebration();
+  const styles = useMemo(() => createStyles(colors, mode), [colors, mode]);
   const [data, setData] = useState(null);
   const [userId, setUserId] = useState(null);
   const [contributions, setContributions] = useState([]);
@@ -101,10 +182,10 @@ export default function Jangi() {
     }
   }, []);
   useFocusEffect(useCallback(() => {
-    StatusBar.setBarStyle('light-content');
+    StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
     load();
-    return () => StatusBar.setBarStyle('dark-content');
-  }, [load]));
+    return () => StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
+  }, [load, mode]));
 
   useEffect(() => {
     if (loading) return;
@@ -134,6 +215,11 @@ export default function Jangi() {
           lateFeePaid: Number(lateFeeAmount) || 0,
           paymentReference: reference.trim(),
         }),
+      });
+      showCelebration({
+        title: 'Jangi payment submitted!',
+        message: 'Your contribution is awaiting admin confirmation.',
+        amount: Number(amount) + (Number(lateFeeAmount) || 0),
       });
       setAmount('');
       setReference('');
@@ -204,14 +290,20 @@ export default function Jangi() {
 
   return (
     <ScreenState loading={loading} error={error} onRetry={load}>
+      <KeyboardAvoidingView
+        style={styles.page}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={0}
+      >
       <ScrollView
         style={styles.page}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
-        refreshControl={<RefreshControl tintColor={GLOW} progressViewOffset={insets.top} refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} />}
+        refreshControl={<RefreshControl tintColor={colors.accent} refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} />}
       >
-        <LinearGradient colors={[NIGHT, '#4A1238', ROSE, NIGHT]} locations={[0, 0.45, 0.8, 1]} style={[styles.hero, { paddingTop: insets.top + 28 }]}>
+        <LinearGradient colors={mode === 'dark' ? [colors.background, colors.burgundy, colors.rose, colors.background] : ['#321126', colors.burgundy, '#7A2450', '#321126']} locations={[0, 0.45, 0.8, 1]} style={[styles.hero, { paddingTop: 28 }]}>
+          <JangiGalleryCarousel />
           <View pointerEvents="none" style={styles.orbits}>
             {[340, 250, 160].map((size) => (
               <View key={size} style={[styles.orbit, { width: size, height: size, borderRadius: size / 2, top: (340 - size) / 2, right: (340 - size) / 2 }]} />
@@ -340,7 +432,7 @@ export default function Jangi() {
           <Pressable onPress={submit} disabled={!canSubmit} accessibilityRole="button"
             accessibilityState={{ disabled: !canSubmit, busy: submitting }}
             style={({ pressed }) => [styles.button, !canSubmit && !submitting && styles.dim, pressed && styles.pressed]}>
-            {submitting ? <ActivityIndicator color={NIGHT} /> : (
+            {submitting ? <ActivityIndicator color={mode === 'dark' ? colors.background : '#FFFFFF'} /> : (
               <Text style={styles.buttonText}>{cycleActive ? 'Submit for verification' : 'Payments locked until activation'}</Text>
             )}
           </Pressable>
@@ -349,7 +441,7 @@ export default function Jangi() {
           <Text style={styles.muted}>Contributions and payouts from all Jangi cycles, newest first.</Text>
           {transactions.length ? transactions.map(({ id, kind, amount: transactionAmount, date, item }) => {
             const status = String(item.status || 'pending').toLowerCase();
-            const tone = TONES[status] || GLOW;
+            const tone = TONES[status] || colors.accent;
             const dateLabel = date && !Number.isNaN(new Date(date).getTime())
               ? new Date(date).toLocaleString()
               : 'Date not recorded';
@@ -361,7 +453,7 @@ export default function Jangi() {
                     <Text style={styles.transactionTitle}>{isPayout ? 'Payout' : 'Contribution'}</Text>
                     <Text style={styles.transactionCycle}>{item.cycle?.name || 'Jangi cycle'}{isPayout ? ` · Position ${item.position}` : ''}</Text>
                   </View>
-                  <Text style={[styles.transactionAmount, { color: isPayout ? '#7FE0A7' : LIGHT }]}>
+                  <Text style={[styles.transactionAmount, { color: isPayout ? colors.success : colors.text }]}>
                     {isPayout ? '+ ' : '− '}{formatFCFA(transactionAmount)}
                   </Text>
                 </View>
@@ -396,71 +488,72 @@ export default function Jangi() {
           }) : <Text style={styles.muted}>No contribution or payout transactions have been recorded yet.</Text>}
         </Animated.View>
       </ScrollView>
+      </KeyboardAvoidingView>
     </ScreenState>
   );
 }
 
-const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: NIGHT },
+const createStyles = (colors, mode = 'dark') => StyleSheet.create({
+  page: { flex: 1, backgroundColor: colors.background },
   content: { paddingBottom: 100 },
   hero: { paddingHorizontal: 24, paddingBottom: 48, gap: 48, overflow: 'hidden' },
   orbits: { position: 'absolute', top: -70, right: -130, width: 340, height: 340 },
   orbit: { position: 'absolute', borderWidth: 1, borderColor: 'rgba(255,227,194,0.18)' },
-  title: { color: LIGHT, fontSize: 48, fontWeight: '900', letterSpacing: -1.5 },
+  title: { color: '#FFF4EA', fontSize: 48, fontWeight: '900', letterSpacing: -1.5 },
   cycleDetails: { gap: 4, marginTop: -34, marginBottom: -26 },
-  cycleName: { color: GLOW, fontSize: 16, fontWeight: '900' },
-  cycleStatus: { color: SOFT, fontSize: 12, fontWeight: '700' },
-  giant: { color: LIGHT, fontSize: 68, fontWeight: '900', letterSpacing: -2 },
+  cycleName: { color: '#FFE3C2', fontSize: 16, fontWeight: '900' },
+  cycleStatus: { color: '#D8C7D1', fontSize: 12, fontWeight: '700' },
+  giant: { color: '#FFF4EA', fontSize: 68, fontWeight: '900', letterSpacing: -2 },
   segments: { flexDirection: 'row', gap: 3 },
   segment: { flex: 1, height: 14, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.2)', overflow: 'hidden' },
-  fill: { height: '100%', backgroundColor: GLOW },
+  fill: { height: '100%', backgroundColor: colors.accent },
   row: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 12, paddingBottom: 4 },
-  muted: { color: SOFT },
-  value: { color: LIGHT, fontWeight: '800' },
+  muted: { color: colors.muted },
+  value: { color: '#FFF4EA', fontWeight: '800' },
   body: { paddingHorizontal: 24, gap: 14 },
-  section: { color: LIGHT, fontSize: 22, fontWeight: '800', marginTop: 16 },
-  field: { borderRadius: 20, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 6, backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.14)' },
-  fieldFocused: { borderColor: GLOW, backgroundColor: 'rgba(255,227,194,0.1)' },
-  fieldLabel: { color: SOFT, fontSize: 12, fontWeight: '700' },
-  input: { color: LIGHT, fontSize: 18, paddingVertical: 8, paddingHorizontal: 0 },
+  section: { color: colors.text, fontSize: 22, fontWeight: '800', marginTop: 16 },
+  field: { borderRadius: 20, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 6, backgroundColor: colors.surface, borderWidth: 1.5, borderColor: colors.border },
+  fieldFocused: { borderColor: colors.accent, backgroundColor: colors.surface },
+  fieldLabel: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+  input: { color: colors.text, fontSize: 18, paddingVertical: 8, paddingHorizontal: 0 },
   bigInput: { fontSize: 40, fontWeight: '900' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  chip: { borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,227,194,0.4)', paddingHorizontal: 16, paddingVertical: 10 },
-  chipOn: { backgroundColor: GLOW, borderColor: GLOW },
-  chipText: { color: GLOW, fontWeight: '700' },
-  chipTextOn: { color: NIGHT },
-  error: { color: '#FF9A9A' },
-  success: { color: GLOW, fontWeight: '700' },
-  button: { height: 62, borderRadius: 31, backgroundColor: LIGHT, alignItems: 'center', justifyContent: 'center' },
-  buttonText: { color: NIGHT, fontSize: 17, fontWeight: '800' },
+  chip: { borderRadius: 999, borderWidth: 1, borderColor: colors.accent, paddingHorizontal: 16, paddingVertical: 10 },
+  chipOn: { backgroundColor: colors.accent, borderColor: colors.accent },
+  chipText: { color: colors.accent, fontWeight: '700' },
+  chipTextOn: { color: mode === 'dark' ? colors.background : '#FFFFFF' },
+  error: { color: colors.danger },
+  success: { color: colors.success, fontWeight: '700' },
+  button: { height: 62, borderRadius: 31, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  buttonText: { color: mode === 'dark' ? colors.background : '#FFFFFF', fontSize: 17, fontWeight: '800' },
   dim: { opacity: 0.45 },
   pressed: { transform: [{ scale: 0.97 }] },
   history: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 18, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.12)' },
   dot: { width: 10, height: 10, borderRadius: 5 },
-  historyAmount: { flex: 1, color: LIGHT, fontSize: 18, fontWeight: '800' },
+  historyAmount: { flex: 1, color: colors.text, fontSize: 18, fontWeight: '800' },
   status: { fontWeight: '700', textTransform: 'capitalize' },
   statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  statCard: { flexGrow: 1, flexBasis: '46%', minWidth: '46%', borderRadius: 16, padding: 14, gap: 5, backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
-  statLabel: { color: SOFT, fontSize: 12, fontWeight: '700' },
-  statValue: { color: LIGHT, fontSize: 20, fontWeight: '900' },
-  statNote: { color: SOFT, fontSize: 11 },
-  positionCard: { gap: 12, padding: 16, borderRadius: 20, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
-  myPosition: { gap: 4, padding: 16, borderRadius: 16, backgroundColor: 'rgba(255,227,194,0.1)', borderWidth: 1, borderColor: 'rgba(255,227,194,0.25)' },
-  positionLabel: { color: GLOW, fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
-  myPositionValue: { color: LIGHT, fontSize: 24, fontWeight: '900' },
-  positionListTitle: { color: LIGHT, fontSize: 15, fontWeight: '800', marginTop: 4 },
-  positionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)' },
-  positionRowMine: { backgroundColor: 'rgba(255,227,194,0.07)', borderRadius: 10, paddingHorizontal: 8 },
-  positionBadge: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,227,194,0.16)' },
-  positionBadgeText: { color: GLOW, fontWeight: '900' },
-  positionMember: { flex: 1, color: LIGHT, fontWeight: '700' },
-  positionState: { color: SOFT, fontSize: 11, fontWeight: '700' },
-  transaction: { borderRadius: 18, padding: 16, gap: 9, backgroundColor: 'rgba(255,255,255,0.06)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
+  statCard: { flexGrow: 1, flexBasis: '46%', minWidth: '46%', borderRadius: 16, padding: 14, gap: 5, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  statLabel: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+  statValue: { color: colors.text, fontSize: 20, fontWeight: '900' },
+  statNote: { color: colors.muted, fontSize: 11 },
+  positionCard: { gap: 12, padding: 16, borderRadius: 20, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  myPosition: { gap: 4, padding: 16, borderRadius: 16, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.accent },
+  positionLabel: { color: colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
+  myPositionValue: { color: colors.text, fontSize: 24, fontWeight: '900' },
+  positionListTitle: { color: colors.text, fontSize: 15, fontWeight: '800', marginTop: 4 },
+  positionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: colors.border },
+  positionRowMine: { backgroundColor: colors.background, borderRadius: 10, paddingHorizontal: 8 },
+  positionBadge: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background },
+  positionBadgeText: { color: colors.accent, fontWeight: '900' },
+  positionMember: { flex: 1, color: colors.text, fontWeight: '700' },
+  positionState: { color: colors.muted, fontSize: 11, fontWeight: '700' },
+  transaction: { borderRadius: 18, padding: 16, gap: 9, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
   transactionTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
   transactionHeading: { flex: 1, gap: 3 },
-  transactionTitle: { color: LIGHT, fontSize: 15, fontWeight: '900' },
-  transactionCycle: { color: SOFT, fontSize: 12 },
+  transactionTitle: { color: colors.text, fontSize: 15, fontWeight: '900' },
+  transactionCycle: { color: colors.muted, fontSize: 12 },
   transactionAmount: { fontSize: 16, fontWeight: '900', textAlign: 'right' },
   transactionStatusRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
-  transactionMeta: { color: SOFT, fontSize: 12, lineHeight: 18, flexShrink: 1 },
+  transactionMeta: { color: colors.muted, fontSize: 12, lineHeight: 18, flexShrink: 1 },
 });

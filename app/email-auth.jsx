@@ -1,10 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView,
   Platform, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput,
   useWindowDimensions, View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, clearSession, saveSession } from '../src/api';
 
@@ -14,6 +17,87 @@ const gold = '#E9B44C';
 const ivory = '#FFF6E6';
 const rose = '#C9A3AC';
 const serif = Platform.select({ ios: 'Georgia', default: 'serif' });
+
+function EmailAuthBannerVideo({ uri }) {
+  const player = useVideoPlayer(uri);
+  useEffect(() => {
+    player.muted = true;
+    player.loop = true;
+    player.play();
+    return () => player.pause();
+  }, [player]);
+  return <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover" playsInline />;
+}
+
+function EmailAuthGalleryCarousel() {
+  const [posts, setPosts] = useState([]);
+  const [page, setPage] = useState(0);
+  const [frame, setFrame] = useState({ width: 0, height: 0 });
+  const [focused, setFocused] = useState(false);
+  const scrollRef = useRef(null);
+
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+
+  useEffect(() => {
+    let active = true;
+    api('/gallery/public-banners')
+      .then((result) => { if (active) setPosts(result.posts || []); })
+      .catch((error) => console.error('Unable to load public Email Auth gallery carousel:', error));
+    return () => { active = false; };
+  }, []);
+
+  const slides = posts.flatMap((post) => {
+    const media = Array.isArray(post.media) && post.media.length ? post.media : [post];
+    return media
+      .filter((item) => item?.mediaUrl && ['image', 'video'].includes(item.mediaType))
+      .map((item, index) => ({ id: `${post._id}-${index}`, item }));
+  }).slice(0, 10);
+
+  useEffect(() => {
+    if (!focused || slides.length < 2 || !frame.width) return undefined;
+    const timer = setTimeout(() => {
+      const next = (page + 1) % slides.length;
+      scrollRef.current?.scrollTo({ x: next * frame.width, animated: true });
+      setPage(next);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [focused, frame.width, page, slides.length]);
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={(event) => {
+      const { width, height } = event.nativeEvent.layout;
+      setFrame((current) => current.width === width && current.height === height ? current : { width, height });
+    }}>
+      {frame.width > 0 && slides.length > 0 ? (
+        <ScrollView
+          ref={scrollRef}
+          style={StyleSheet.absoluteFill}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={32}
+          onMomentumScrollEnd={(event) => setPage(Math.max(0, Math.min(slides.length - 1, Math.round(event.nativeEvent.contentOffset.x / frame.width))))}
+        >
+          {slides.map(({ id, item }, index) => (
+            <View key={id} style={{ width: frame.width, height: frame.height }}>
+              {item.mediaType === 'video'
+                ? focused && page === index
+                  ? <EmailAuthBannerVideo uri={item.mediaUrl} />
+                  : item.thumbnailUrl
+                    ? <Image source={{ uri: item.thumbnailUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                    : <View style={[StyleSheet.absoluteFill, { backgroundColor: '#17121D' }]} />
+                : <Image source={{ uri: item.mediaUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+      <LinearGradient colors={['rgba(5,3,6,0.68)', 'rgba(5,3,6,0.82)']} style={StyleSheet.absoluteFill} />
+    </View>
+  );
+}
 
 const EMBERS = Array.from({ length: 16 }, (_, i) => ({
   x: ((i * 61) % 97) / 100,
@@ -59,20 +143,23 @@ function Orbit({ size, spin, reverse }) {
   );
 }
 
-function Field({ label, ...props }) {
+function Field({ label, trailing, ...props }) {
   const [focused, setFocused] = useState(false);
   return (
     <View style={[styles.field, focused && styles.fieldFocused]}>
       <Text style={styles.label}>{label}</Text>
-      <TextInput
-        {...props}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        placeholderTextColor="#8E6B75"
-        selectionColor={gold}
-        accessibilityLabel={label}
-        style={styles.input}
-      />
+      <View style={styles.inputRow}>
+        <TextInput
+          {...props}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          placeholderTextColor="#8E6B75"
+          selectionColor={gold}
+          accessibilityLabel={label}
+          style={styles.input}
+        />
+        {trailing}
+      </View>
     </View>
   );
 }
@@ -82,11 +169,14 @@ export default function EmailAuth() {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
   const [motion, setMotion] = useState(false);
   const isRegistering = mode === 'register';
-  const disabled = !email.trim() || !password || (isRegistering && (!name.trim() || password.length < 8));
+  const isForgotPassword = mode === 'forgot';
+  const disabled = !email.trim() || (!isForgotPassword && !password) || (isRegistering && (!name.trim() || password.length < 8));
 
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -130,7 +220,16 @@ export default function EmailAuth() {
     if (disabled || loading) return;
     setLoading(true);
     setError('');
+    setSuccess('');
     try {
+      if (isForgotPassword) {
+        const result = await api('/auth/email/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify({ email }),
+        });
+        setSuccess(result.message || 'If an account exists for that email, password reset instructions will be sent.');
+        return;
+      }
       const session = await api(isRegistering ? '/auth/email/register' : '/auth/email/login', {
         method: 'POST',
         body: JSON.stringify(isRegistering ? { email, name, password } : { email, password }),
@@ -201,6 +300,7 @@ export default function EmailAuth() {
               transform: [{ scale: hero.interpolate({ inputRange: [0, 1], outputRange: [1.6, 1] }) }],
             }]}
           >
+            <EmailAuthGalleryCarousel />
             <Orbit size={stage} spin={spin} />
             <Orbit size={stage * 0.84} spin={spin} reverse />
             <Orbit size={stage * 0.68} spin={spin} />
@@ -221,10 +321,12 @@ export default function EmailAuth() {
               adjustsFontSizeToFit
               maxFontSizeMultiplier={1.2}
             >
-              {isRegistering ? 'Join the\ncircle' : 'Welcome\nback'}
+              {isForgotPassword ? 'Reset your\npassword' : isRegistering ? 'Join the\ncircle' : 'Welcome\nback'}
             </Text>
             <Text style={styles.subtitle}>
-              {isRegistering
+              {isForgotPassword
+                ? 'Enter your account email and we will send a secure reset link if it is registered.'
+                : isRegistering
                 ? 'The first account becomes administrator. Later accounts submit a phone number and Jangi plan for approval.'
                 : 'Sign in with the email and password you registered with.'}
             </Text>
@@ -237,13 +339,39 @@ export default function EmailAuth() {
             )}
             <Field label="Email" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false}
               autoComplete="email" keyboardType="email-address" textContentType="emailAddress" placeholder="you@example.com" />
-            <Field label="Password" value={password} onChangeText={setPassword} autoCapitalize="none" secureTextEntry
-              autoComplete={isRegistering ? 'new-password' : 'current-password'}
-              textContentType={isRegistering ? 'newPassword' : 'password'}
-              placeholder={isRegistering ? 'At least 8 characters' : 'Your password'}
-              returnKeyType="go" onSubmitEditing={submit} />
+            {!isForgotPassword ? (
+              <Field label="Password" value={password} onChangeText={setPassword} autoCapitalize="none" secureTextEntry={!passwordVisible}
+                autoComplete={isRegistering ? 'new-password' : 'current-password'}
+                textContentType={isRegistering ? 'newPassword' : 'password'}
+                placeholder={isRegistering ? 'At least 8 characters' : 'Your password'}
+                returnKeyType="go" onSubmitEditing={submit}
+                trailing={(
+                  <Pressable
+                    onPress={() => setPasswordVisible((visible) => !visible)}
+                    accessibilityRole="button"
+                    accessibilityLabel={passwordVisible ? 'Hide password' : 'Show password'}
+                    accessibilityState={{ expanded: passwordVisible }}
+                    hitSlop={10}
+                    style={styles.visibilityToggle}
+                  >
+                    <Ionicons name={passwordVisible ? 'eye-off-outline' : 'eye-outline'} size={21} color={rose} />
+                  </Pressable>
+                )} />
+            ) : null}
+
+            {mode === 'login' ? (
+              <Pressable
+                onPress={() => { setMode('forgot'); setPasswordVisible(false); setError(''); setSuccess(''); }}
+                accessibilityRole="button"
+                hitSlop={10}
+                style={styles.forgotLink}
+              >
+                <Text style={styles.switchLink}>Forgot password?</Text>
+              </Pressable>
+            ) : null}
 
             {error ? <Text style={styles.error} accessibilityLiveRegion="polite">{error}</Text> : null}
+            {success ? <Text style={styles.success} accessibilityLiveRegion="polite">{success}</Text> : null}
 
             <Pressable
               onPress={submit}
@@ -254,17 +382,24 @@ export default function EmailAuth() {
             >
               {loading
                 ? <ActivityIndicator color={night} />
-                : <Text style={styles.buttonText}>{isRegistering ? 'Create email account' : 'Sign in with email'}</Text>}
+                : <Text style={styles.buttonText}>{isForgotPassword ? 'Send reset link' : isRegistering ? 'Create email account' : 'Sign in with email'}</Text>}
             </Pressable>
 
             <View style={styles.switchRow}>
-              <Text style={styles.switchText}>{isRegistering ? 'Already have an account?' : 'New to Trio Jangi?'}</Text>
+              <Text style={styles.switchText}>
+                {isForgotPassword ? 'Remembered your password?' : isRegistering ? 'Already have an account?' : 'New to Trio Jangi?'}
+              </Text>
               <Pressable
-                onPress={() => { setMode(isRegistering ? 'login' : 'register'); setError(''); }}
+                onPress={() => {
+                  setMode(isForgotPassword || isRegistering ? 'login' : 'register');
+                  setPasswordVisible(false);
+                  setError('');
+                  setSuccess('');
+                }}
                 accessibilityRole="button"
                 hitSlop={12}
               >
-                <Text style={styles.switchLink}>{isRegistering ? 'Sign in' : 'Create account'}</Text>
+                <Text style={styles.switchLink}>{isForgotPassword || isRegistering ? 'Sign in' : 'Create account'}</Text>
               </Pressable>
             </View>
           </Animated.View>
@@ -283,7 +418,7 @@ const styles = StyleSheet.create({
   page: { flexGrow: 1 },
   backWrap: { alignSelf: 'flex-start', paddingHorizontal: 24, paddingVertical: 8, zIndex: 1 },
   back: { color: ivory, fontWeight: '700', fontSize: 16 },
-  stage: { alignItems: 'center', justifyContent: 'center', marginTop: 4 },
+  stage: { position: 'relative', overflow: 'hidden', borderRadius: 28, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
   ring: { position: 'absolute', borderWidth: 1, borderColor: 'rgba(233,180,76,0.35)', alignItems: 'center' },
   orb: { width: 12, height: 12, borderRadius: 6, backgroundColor: gold, marginTop: -6 },
   medallion: {
@@ -301,7 +436,11 @@ const styles = StyleSheet.create({
   field: { borderBottomWidth: 1.5, borderBottomColor: '#6B3545', paddingTop: 4 },
   fieldFocused: { borderBottomColor: gold },
   label: { color: gold, fontSize: 13, fontWeight: '700' },
-  input: { color: ivory, fontSize: 20, paddingVertical: 10, paddingHorizontal: 0 },
+  inputRow: { flexDirection: 'row', alignItems: 'center' },
+  input: { flex: 1, color: ivory, fontSize: 20, paddingVertical: 10, paddingHorizontal: 0 },
+  visibilityToggle: { paddingLeft: 10, paddingVertical: 8 },
+  forgotLink: { alignSelf: 'flex-end', paddingVertical: 5 },
+  success: { color: '#8BE2AE', textAlign: 'center', fontSize: 14, lineHeight: 20 },
   error: { color: '#FF9C8F', textAlign: 'center' },
   button: { backgroundColor: gold, borderRadius: 999, minHeight: 64, alignItems: 'center', justifyContent: 'center', marginTop: 12 },
   buttonOff: { opacity: 0.4 },

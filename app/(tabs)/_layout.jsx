@@ -4,7 +4,7 @@ import { router, Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, getSession } from '../../src/api';
-import { palette } from '../../src/theme';
+import { useAppTheme } from '../../src/theme';
 
 const night = '#1B0710';
 const gold = '#E9B44C';
@@ -18,7 +18,7 @@ const TABS = {
   profile: { title: 'Profile', icons: ['person-circle', 'person-circle-outline'] },
 };
 
-function TabItem({ tab, focused, badge, reduceMotion, onPress, onLongPress }) {
+function TabItem({ tab, focused, badge, reduceMotion, colors, onPress, onLongPress }) {
   const progress = useRef(new Animated.Value(focused ? 1 : 0)).current;
 
   useEffect(() => {
@@ -46,21 +46,21 @@ function TabItem({ tab, focused, badge, reduceMotion, onPress, onLongPress }) {
           ],
         }}
       >
-        <Ionicons name={tab.icons[focused ? 0 : 1]} size={23} color={focused ? gold : rose} />
+        <Ionicons name={tab.icons[focused ? 0 : 1]} size={23} color={focused ? colors.accent : colors.muted} />
         {badge != null && (
           <View style={styles.badge}>
             <Text style={styles.badgeText} maxFontSizeMultiplier={1}>{badge}</Text>
           </View>
         )}
       </Animated.View>
-      <Text style={[styles.label, focused && styles.labelActive]} numberOfLines={1} maxFontSizeMultiplier={1.2}>
+      <Text style={[styles.label, { color: focused ? colors.accent : colors.muted }]} numberOfLines={1} maxFontSizeMultiplier={1.2}>
         {tab.title}
       </Text>
     </Pressable>
   );
 }
 
-function CinematicTabBar({ state, descriptors, emitter, navigateToTab, onMenuPress }) {
+function CinematicTabBar({ state, descriptors, emitter, navigateToTab, onMenuPress, colors }) {
   const insets = useSafeAreaInsets();
   const [width, setWidth] = useState(0);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -98,8 +98,8 @@ function CinematicTabBar({ state, descriptors, emitter, navigateToTab, onMenuPre
   if (keyboardOpen) return null;
 
   return (
-    <View style={[styles.wrap, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-      <View style={styles.bar}>
+    <View style={[styles.wrap, { paddingBottom: Math.max(insets.bottom, 12), backgroundColor: colors.background }]}>
+      <View style={[styles.bar, { backgroundColor: colors.tabBar, borderColor: colors.border }]}>
         <View style={styles.row}>
           <View style={styles.tabsRow} onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
             {itemWidth > 0 && activeIndex >= 0 && (
@@ -120,6 +120,7 @@ function CinematicTabBar({ state, descriptors, emitter, navigateToTab, onMenuPre
                   focused={focused}
                   badge={descriptors[route.key].options.tabBarBadge}
                   reduceMotion={reduceMotion}
+                  colors={colors}
                   onPress={() => {
                     const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
                     if (!focused && !event.defaultPrevented) navigateToTab(route.key);
@@ -130,7 +131,7 @@ function CinematicTabBar({ state, descriptors, emitter, navigateToTab, onMenuPre
             })}
           </View>
           <Pressable onPress={onMenuPress} style={styles.menuButton} accessibilityRole="button" accessibilityLabel="Open menu">
-            <Ionicons name="menu" size={23} color={gold} />
+            <Ionicons name="menu" size={23} color={colors.accent} />
           </Pressable>
         </View>
       </View>
@@ -138,15 +139,15 @@ function CinematicTabBar({ state, descriptors, emitter, navigateToTab, onMenuPre
   );
 }
 
-function SidebarLink({ icon, title, subtitle, onPress }) {
+function SidebarLink({ icon, title, subtitle, colors, onPress }) {
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.drawerLink, pressed && styles.drawerLinkPressed]}>
-      <View style={styles.drawerLinkIcon}><Ionicons name={icon} size={21} color={gold} /></View>
+      <View style={[styles.drawerLinkIcon, { backgroundColor: `${colors.accent}1F` }]}><Ionicons name={icon} size={21} color={colors.accent} /></View>
       <View style={styles.drawerLinkCopy}>
-        <Text style={styles.drawerLinkTitle}>{title}</Text>
-        <Text style={styles.drawerLinkSubtitle}>{subtitle}</Text>
+        <Text style={[styles.drawerLinkTitle, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.drawerLinkSubtitle, { color: colors.muted }]}>{subtitle}</Text>
       </View>
-      <Ionicons name="chevron-forward" size={17} color={rose} />
+      <Ionicons name="chevron-forward" size={17} color={colors.muted} />
     </Pressable>
   );
 }
@@ -154,6 +155,7 @@ function SidebarLink({ icon, title, subtitle, onPress }) {
 export default function TabLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const { colors } = useAppTheme();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
 
@@ -189,31 +191,49 @@ export default function TabLayout() {
   };
 
   return (
-    <View style={styles.layout}>
-      <Tabs tabBar={(props) => <CinematicTabBar {...props} onMenuPress={() => setDrawerOpen(true)} />} screenOptions={{ headerShown: false }}>
+    <View style={[styles.layout, { backgroundColor: colors.background }]}>
+      <Tabs
+        tabBar={(props) => <CinematicTabBar {...props} colors={colors} onMenuPress={() => setDrawerOpen(true)} />}
+        screenOptions={{ headerShown: false }}
+      >
         {Object.entries(TABS).map(([name, { title }]) => (
           <Tabs.Screen key={name} name={name} options={{ title }} />
         ))}
       </Tabs>
       <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)} statusBarTranslucent>
-        <View style={styles.drawerStage}>
+        <View style={[styles.drawerStage, { backgroundColor: colors.overlay }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setDrawerOpen(false)} accessibilityLabel="Close menu" />
-          <View style={[styles.drawerPanel, { width: Math.min(width * 0.86, 360), paddingTop: insets.top + 22, paddingBottom: insets.bottom + 18 }]}>
+          <View style={[styles.drawerPanel, { width: Math.min(width * 0.86, 360), paddingTop: insets.top + 22, paddingBottom: insets.bottom + 18, backgroundColor: colors.surface, borderColor: colors.border }]}>
             <View style={styles.drawerHeader}>
               <View style={styles.drawerBrand}>
-                <View style={styles.drawerBrandIcon}><Ionicons name="people" size={22} color={night} /></View>
+                <View style={[styles.drawerBrandIcon, { backgroundColor: colors.accent }]}><Ionicons name="people" size={22} color={colors.background} /></View>
                 <View>
-                  <Text style={styles.drawerBrandTitle}>Trio Jangi</Text>
-                  <Text style={styles.drawerBrandSubtitle}>Member menu</Text>
+                  <Text style={[styles.drawerBrandTitle, { color: colors.text }]}>Trio Jangi</Text>
+                  <Text style={[styles.drawerBrandSubtitle, { color: colors.muted }]}>Member menu</Text>
                 </View>
               </View>
               <Pressable onPress={() => setDrawerOpen(false)} accessibilityRole="button" accessibilityLabel="Close menu" hitSlop={12}>
-                <Ionicons name="close" size={25} color={rose} />
+                <Ionicons name="close" size={25} color={colors.muted} />
               </Pressable>
             </View>
             <View style={styles.drawerRule} />
             <SidebarLink
+              icon="document-text"
+              colors={colors}
+              title="Minutes"
+              subtitle="Write, polish, and review your minutes"
+              onPress={() => openRoute('/minutes')}
+            />
+            <SidebarLink
+              icon="images"
+              colors={colors}
+              title="Gallery"
+              subtitle="Share photos and videos"
+              onPress={() => openRoute('/gallery')}
+            />
+            <SidebarLink
               icon="shuffle"
+              colors={colors}
               title="Jangi draw"
               subtitle="Draw and view payout order"
               onPress={() => openRoute('/jangi-draw')}
@@ -221,14 +241,15 @@ export default function TabLayout() {
             {isAdmin && (
               <SidebarLink
                 icon="settings"
+                colors={colors}
                 title="Jangi settings"
                 subtitle="Schedule cycles and verify payments"
                 onPress={() => openRoute('/jangi-admin')}
               />
             )}
             <View style={styles.drawerFooter}>
-              <Ionicons name="shield-checkmark-outline" size={16} color={rose} />
-              <Text style={styles.drawerFooterText}>{isAdmin ? 'Administrator access' : 'Member access'}</Text>
+              <Ionicons name="shield-checkmark-outline" size={16} color={colors.muted} />
+              <Text style={[styles.drawerFooterText, { color: colors.muted }]}>{isAdmin ? 'Administrator access' : 'Member access'}</Text>
             </View>
           </View>
         </View>
@@ -239,7 +260,7 @@ export default function TabLayout() {
 
 const styles = StyleSheet.create({
   layout: { flex: 1 },
-  wrap: { backgroundColor: palette.cream, paddingHorizontal: 12, paddingTop: 8 },
+  wrap: { backgroundColor: '#FBF7F2', paddingHorizontal: 12, paddingTop: 8 },
   bar: {
     backgroundColor: night, borderRadius: 28, borderWidth: 1, borderColor: 'rgba(233,180,76,0.45)', paddingHorizontal: 6,
     shadowColor: night, shadowOpacity: 0.35, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 12,

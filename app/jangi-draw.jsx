@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api } from '../src/api';
+import { useAppTheme } from '../src/theme';
 
 const NIGHT = '#0D0610', WINE = '#4A1238', GOLD = '#E9B44C', LIGHT = '#FFF4EA', SOFT = '#B8A6B6';
 const TURN = Math.PI * 2;
@@ -12,6 +13,7 @@ const memberId = (m) => String(m?._id || m);
 
 // A ring of face-down cards in perspective. The server picks the number; the front card reveals it.
 function Arena({ cards, mode, value, onLanded }) {
+  const { colors, mode: themeMode } = useAppTheme();
   const { width } = useWindowDimensions();
   const angle = useRef(0);
   const velocity = useRef(0);
@@ -88,9 +90,9 @@ function Arena({ cards, mode, value, onLanded }) {
               { rotateY: `${turn}rad` },
             ],
           }]}>
-            <LinearGradient colors={face ? [LIGHT, GOLD] : ['#7A2450', WINE, NIGHT]} style={styles.card}>
+            <LinearGradient colors={face ? [colors.surface, colors.accent] : ['#7A2450', WINE, NIGHT]} style={[styles.card, { borderColor: colors.accent }]}>
               {face
-                ? <Text style={styles.cardNumber} adjustsFontSizeToFit numberOfLines={1}>{value}</Text>
+                ? <Text style={[styles.cardNumber, { color: themeMode === 'dark' ? NIGHT : colors.text }]} adjustsFontSizeToFit numberOfLines={1}>{value}</Text>
                 : <Ionicons name="diamond" size={34} color={GOLD} />}
             </LinearGradient>
           </View>
@@ -101,15 +103,17 @@ function Arena({ cards, mode, value, onLanded }) {
 }
 
 function Button({ label, onPress, disabled, outline }) {
+  const { colors, mode } = useAppTheme();
   return (
     <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }}
-      style={({ pressed }) => [styles.button, outline && styles.outline, disabled && styles.disabled, pressed && styles.pressed]}>
-      <Text style={[styles.buttonText, outline && { color: GOLD }]}>{label}</Text>
+      style={({ pressed }) => [styles.button, outline && styles.outline, { backgroundColor: outline ? 'transparent' : colors.accent, borderColor: colors.accent }, disabled && styles.disabled, pressed && styles.pressed]}>
+      <Text style={[styles.buttonText, { color: outline ? colors.accent : mode === 'dark' ? colors.background : '#FFFFFF' }]}>{label}</Text>
     </Pressable>
   );
 }
 
 export default function JangiDraw() {
+  const { colors, mode } = useAppTheme();
   const insets = useSafeAreaInsets();
   const [cycles, setCycles] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
@@ -207,34 +211,34 @@ export default function JangiDraw() {
     : locked ? `Spot ${mine.position} is yours` : held ? `Spot ${mine.position}. Keep it?` : 'Draw your spot';
 
   return (
-    <LinearGradient colors={[NIGHT, '#2A0A22', NIGHT]} style={styles.page}>
+    <LinearGradient colors={mode === 'dark' ? [NIGHT, '#2A0A22', NIGHT] : [colors.background, colors.background, colors.background]} style={[styles.page, { backgroundColor: colors.background }]}>
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 28 }]}
-        refreshControl={<RefreshControl enabled={!playing} refreshing={refreshing} tintColor={GOLD} onRefresh={() => { setRefreshing(true); load(); }} />}
+        contentContainerStyle={[styles.content, { paddingTop: 10, paddingBottom: insets.bottom + 28 }]}
+        refreshControl={<RefreshControl enabled={!playing} refreshing={refreshing} tintColor={colors.accent} onRefresh={() => { setRefreshing(true); load(); }} />}
       >
         <Pressable onPress={() => router.back()} style={styles.back} accessibilityRole="button" accessibilityLabel="Go back">
-          <Ionicons name="arrow-back" size={22} color={LIGHT} />
+          <Ionicons name="arrow-back" size={22} color={colors.text} />
         </Pressable>
 
         {cycles.length > 1 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 9 }}>
             {cycles.map((c) => (
               <Pressable key={c._id} disabled={playing} onPress={() => setSelectedId(c._id)} style={[styles.chip, c._id === selectedId && styles.chipOn]}>
-                <Text style={[styles.chipText, c._id === selectedId && { color: NIGHT }]}>{c.name}</Text>
+                <Text style={[styles.chipText, { color: colors.text }, c._id === selectedId && { color: mode === 'dark' ? NIGHT : '#FFFFFF' }]}>{c.name}</Text>
               </Pressable>
             ))}
           </ScrollView>
         )}
 
-        {loading ? <ActivityIndicator color={GOLD} size="large" /> : null}
-        {error ? <Text style={styles.error}>{error}</Text> : null}
-        {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-        {!loading && !cycles.length ? <Text style={styles.muted}>No Jangi cycles yet. The admin will schedule one and add members.</Text> : null}
+        {loading ? <ActivityIndicator color={colors.accent} size="large" /> : null}
+        {error ? <Text style={[styles.error, { color: colors.danger }]}>{error}</Text> : null}
+        {notice ? <Text style={[styles.notice, { color: colors.accent }]}>{notice}</Text> : null}
+        {!loading && !cycles.length ? <Text style={[styles.muted, { color: colors.muted }]}>No Jangi cycles yet. The admin will schedule one and add members.</Text> : null}
 
         {cycle && (
           <>
-            <Text style={styles.title} accessibilityLiveRegion="polite">{headline}</Text>
-            <Text style={styles.muted}>{cycle.name} · {results.length} of {count} have drawn</Text>
+            <Text style={[styles.title, { color: colors.text }]} accessibilityLiveRegion="polite">{headline}</Text>
+            <Text style={[styles.muted, { color: colors.muted }]}>{cycle.name} · {results.length} of {count} have drawn</Text>
 
             <Arena key={cycle._id} cards={Math.max(5, Math.min(10, count))}
               mode={phase === 'idle' ? (mine ? 'revealed' : 'idle') : phase}
@@ -242,8 +246,8 @@ export default function JangiDraw() {
 
             {!locked && (
               <View style={styles.lives} accessible accessibilityLabel={`${held ? 1 : 2} tries left`}>
-                {[0, 1].map((i) => <Ionicons key={i} name={held && i === 0 ? 'diamond-outline' : 'diamond'} size={22} color={GOLD} />)}
-                <Text style={styles.chipText}>{held ? '1 try left' : '2 tries'}</Text>
+                {[0, 1].map((i) => <Ionicons key={i} name={held && i === 0 ? 'diamond-outline' : 'diamond'} size={22} color={colors.accent} />)}
+                <Text style={[styles.chipText, { color: colors.text }]}>{held ? '1 try left' : '2 tries'}</Text>
               </View>
             )}
 
@@ -253,16 +257,16 @@ export default function JangiDraw() {
                   <>
                     <Button label={`Keep spot ${mine.position}`} disabled={busy} onPress={() => post('draw/keep')} />
                     <Button outline label="Shuffle once more" disabled={busy || !canDraw} onPress={draw} />
-                    <Text style={styles.muted}>{canDraw
+                    <Text style={[styles.muted, { color: colors.muted }]}>{canDraw
                       ? `Your second draw is final. You cannot go back to spot ${mine.position}.`
                       : 'No unassigned payout spot remains. Keep your first spot to lock it in.'}</Text>
                   </>
                 ) : locked ? (
-                  <Text style={styles.muted}>This position is locked for this cycle.</Text>
+                  <Text style={[styles.muted, { color: colors.muted }]}>This position is locked for this cycle.</Text>
                 ) : (
                   <>
                     <Button label="Draw my spot" disabled={!canDraw} onPress={draw} />
-                    {!canDraw && <Text style={styles.muted}>{blocker}</Text>}
+                    {!canDraw && <Text style={[styles.muted, { color: colors.muted }]}>{blocker}</Text>}
                   </>
                 )}
                 {canJoin && <Button outline label="Add me to this cycle" disabled={busy} onPress={() => post('join-as-creator')} />}
@@ -272,14 +276,14 @@ export default function JangiDraw() {
               </>
             )}
 
-            <Text style={styles.section}>Payout order</Text>
+            <Text style={[styles.section, { color: colors.text }]}>Payout order</Text>
             {results.length ? results.map((item) => (
               <View key={`${item.position}-${memberId(item.member)}`} style={styles.row}>
-                <Text style={styles.rowNumber}>{item.position}</Text>
-                <Text style={styles.rowName}>{item.member?.name || 'Member'}</Text>
-                <Text style={styles.rowState}>{item.finalized ? 'Locked' : 'Deciding'}</Text>
+                <Text style={[styles.rowNumber, { color: colors.accent }]}>{item.position}</Text>
+                <Text style={[styles.rowName, { color: colors.text }]}>{item.member?.name || 'Member'}</Text>
+                <Text style={[styles.rowState, { color: colors.muted }]}>{item.finalized ? 'Locked' : 'Deciding'}</Text>
               </View>
-            )) : <Text style={styles.muted}>The order appears here as members draw.</Text>}
+            )) : <Text style={[styles.muted, { color: colors.muted }]}>The order appears here as members draw.</Text>}
           </>
         )}
       </ScrollView>

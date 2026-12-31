@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "234356766718",
+    "project_id": "trio-4c3a4",
+    "storage_bucket": "trio-4c3a4.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:234356766718:android:808baf3ab9359475feb2af",
+        "android_client_info": {
+          "package_name": "com.vildashnetwork.jangimanagement"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDjyHbg0NkQkvyf2SDFXjnA7Mmyk356cB8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

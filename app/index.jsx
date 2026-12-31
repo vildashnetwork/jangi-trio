@@ -1,9 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, Platform, Pressable, ScrollView,
   StatusBar, StyleSheet, Text, useWindowDimensions, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import * as AuthSession from 'expo-auth-session';
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
@@ -19,6 +22,87 @@ const gold = '#E9B44C';
 const ivory = '#FFF6E6';
 const rose = '#C9A3AC';
 const serif = Platform.select({ ios: 'Georgia', default: 'serif' });
+
+function IndexBannerVideo({ uri }) {
+  const player = useVideoPlayer(uri);
+  useEffect(() => {
+    player.muted = true;
+    player.loop = true;
+    player.play();
+    return () => player.pause();
+  }, [player]);
+  return <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover" playsInline />;
+}
+
+function IndexGalleryCarousel() {
+  const [posts, setPosts] = useState([]);
+  const [page, setPage] = useState(0);
+  const [frame, setFrame] = useState({ width: 0, height: 0 });
+  const [focused, setFocused] = useState(false);
+  const scrollRef = useRef(null);
+
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+
+  useEffect(() => {
+    let active = true;
+    api('/gallery/public-banners')
+      .then((result) => { if (active) setPosts(result.posts || []); })
+      .catch((error) => console.error('Unable to load public Home gallery carousel:', error));
+    return () => { active = false; };
+  }, []);
+
+  const slides = posts.flatMap((post) => {
+    const media = Array.isArray(post.media) && post.media.length ? post.media : [post];
+    return media
+      .filter((item) => item?.mediaUrl && ['image', 'video'].includes(item.mediaType))
+      .map((item, index) => ({ id: `${post._id}-${index}`, item }));
+  }).slice(0, 10);
+
+  useEffect(() => {
+    if (!focused || slides.length < 2 || !frame.width) return undefined;
+    const timer = setTimeout(() => {
+      const next = (page + 1) % slides.length;
+      scrollRef.current?.scrollTo({ x: next * frame.width, animated: true });
+      setPage(next);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [focused, frame.width, page, slides.length]);
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={(event) => {
+      const { width, height } = event.nativeEvent.layout;
+      setFrame((current) => current.width === width && current.height === height ? current : { width, height });
+    }}>
+      {frame.width > 0 && slides.length > 0 ? (
+        <ScrollView
+          ref={scrollRef}
+          style={StyleSheet.absoluteFill}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={32}
+          onMomentumScrollEnd={(event) => setPage(Math.max(0, Math.min(slides.length - 1, Math.round(event.nativeEvent.contentOffset.x / frame.width))))}
+        >
+          {slides.map(({ id, item }, index) => (
+            <View key={id} style={{ width: frame.width, height: frame.height }}>
+              {item.mediaType === 'video'
+                ? focused && page === index
+                  ? <IndexBannerVideo uri={item.mediaUrl} />
+                  : item.thumbnailUrl
+                    ? <Image source={{ uri: item.thumbnailUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                    : <View style={[StyleSheet.absoluteFill, { backgroundColor: '#17121D' }]} />
+                : <Image source={{ uri: item.mediaUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+      <LinearGradient colors={['rgba(5,3,6,0.68)', 'rgba(5,3,6,0.82)']} style={StyleSheet.absoluteFill} />
+    </View>
+  );
+}
 
 const EMBERS = Array.from({ length: 16 }, (_, i) => ({
   x: ((i * 61) % 97) / 100,
@@ -197,6 +281,7 @@ export default function Onboarding() {
             transform: [{ scale: hero.interpolate({ inputRange: [0, 1], outputRange: [1.7, 1] }) }],
           }]}
         >
+          <IndexGalleryCarousel />
           <Orbit size={stage} spin={spin} />
           <Orbit size={stage * 0.84} spin={spin} reverse />
           <Orbit size={stage * 0.68} spin={spin} />
@@ -265,7 +350,7 @@ export default function Onboarding() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: night, overflow: 'hidden' },
   page: { flexGrow: 1, justifyContent: 'space-between', paddingHorizontal: 24, gap: 24 },
-  stage: { alignItems: 'center', justifyContent: 'center' },
+  stage: { position: 'relative', overflow: 'hidden', borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', borderWidth: 1, borderColor: 'rgba(233,180,76,0.35)', alignItems: 'center' },
   orb: { width: 12, height: 12, borderRadius: 6, backgroundColor: gold, marginTop: -6 },
   medallion: {

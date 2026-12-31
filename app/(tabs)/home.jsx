@@ -1,21 +1,102 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo, Animated, Easing, Image, Platform, Pressable, RefreshControl, ScrollView,
   StatusBar, StyleSheet, Text, View,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { api, getSession } from '../../src/api';
 import { formatFCFA, ScreenState } from '../../src/components';
-import { palette } from '../../src/theme';
+import { useAppTheme } from '../../src/theme';
 
 const night = '#1B0710';
 const wine = '#4A0F24';
-const gold = '#E9B44C';
 const ivory = '#FFF6E6';
 const rose = '#D5B3BB';
 const serif = Platform.select({ ios: 'Georgia', default: 'serif' });
 const DAY = 86400000;
+
+function HomeBannerVideo({ uri }) {
+  const player = useVideoPlayer(uri);
+  useEffect(() => {
+    player.muted = true;
+    player.loop = true;
+    player.play();
+    return () => player.pause();
+  }, [player]);
+  return <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover" playsInline />;
+}
+
+function HomeGalleryCarousel() {
+  const [posts, setPosts] = useState([]);
+  const [page, setPage] = useState(0);
+  const [frame, setFrame] = useState({ width: 0, height: 0 });
+  const [focused, setFocused] = useState(false);
+  const scrollRef = useRef(null);
+
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+
+  useEffect(() => {
+    let active = true;
+    api('/gallery')
+      .then((result) => { if (active) setPosts(result.posts || []); })
+      .catch((error) => console.error('Unable to load Home gallery carousel:', error));
+    return () => { active = false; };
+  }, []);
+
+  const slides = posts.flatMap((post) => {
+    const media = Array.isArray(post.media) && post.media.length ? post.media : [post];
+    return media
+      .filter((item) => item?.mediaUrl && ['image', 'video'].includes(item.mediaType))
+      .map((item, index) => ({ id: `${post._id}-${index}`, item }));
+  }).slice(0, 10);
+
+  useEffect(() => {
+    if (!focused || slides.length < 2 || !frame.width) return undefined;
+    const timer = setTimeout(() => {
+      const next = (page + 1) % slides.length;
+      scrollRef.current?.scrollTo({ x: next * frame.width, animated: true });
+      setPage(next);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [focused, frame.width, page, slides.length]);
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={(event) => {
+      const { width, height } = event.nativeEvent.layout;
+      setFrame((current) => current.width === width && current.height === height ? current : { width, height });
+    }}>
+      {frame.width > 0 && slides.length > 0 ? (
+        <ScrollView
+          ref={scrollRef}
+          style={StyleSheet.absoluteFill}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={32}
+          onMomentumScrollEnd={(event) => setPage(Math.max(0, Math.min(slides.length - 1, Math.round(event.nativeEvent.contentOffset.x / frame.width))))}
+        >
+          {slides.map(({ id, item }, index) => (
+            <View key={id} style={{ width: frame.width, height: frame.height }}>
+              {item.mediaType === 'video'
+                ? focused && page === index
+                  ? <HomeBannerVideo uri={item.mediaUrl} />
+                  : item.thumbnailUrl
+                    ? <Image source={{ uri: item.thumbnailUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                    : <View style={[StyleSheet.absoluteFill, { backgroundColor: '#17121D' }]} />
+                : <Image source={{ uri: item.mediaUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+      <LinearGradient colors={['rgba(5,3,6,0.68)', 'rgba(5,3,6,0.82)']} style={StyleSheet.absoluteFill} />
+    </View>
+  );
+}
 
 // Rolls a money figure from its previous value to the new one.
 function useCountUp(target, reduceMotion) {
@@ -66,6 +147,8 @@ function cycleStatus(cycle) {
 }
 
 export default function Home() {
+  const { colors, mode } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors, mode), [colors, mode]);
   const [data, setData] = useState(null);
   const [savings, setSavings] = useState(null);
   const [payouts, setPayouts] = useState([]);
@@ -76,7 +159,6 @@ export default function Home() {
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [reduceMotion, setReduceMotion] = useState(false);
-  const insets = useSafeAreaInsets();
   const enter = useRef(new Animated.Value(0)).current;
   const fill = useRef(new Animated.Value(0)).current;
 
@@ -107,10 +189,10 @@ export default function Home() {
   useEffect(() => { AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion); }, []);
 
   useFocusEffect(useCallback(() => {
-    StatusBar.setBarStyle('light-content');
+    StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
     load();
-    return () => StatusBar.setBarStyle('dark-content');
-  }, [load]));
+    return () => StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
+  }, [load, mode]));
 
   const plan = data?.membership?.plan;
   const total = Number(plan?.totalContribution)
@@ -168,13 +250,13 @@ export default function Home() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => { setRefreshing(true); load(); }}
-            tintColor={gold}
-            colors={[wine]}
-            progressViewOffset={insets.top}
+            tintColor={colors.accent}
+            colors={[colors.burgundy]}
           />
         )}
       >
-        <View style={[styles.stage, { paddingTop: insets.top + 16 }]}>
+        <View style={[styles.stage, { paddingTop: 16 }]}>
+          <HomeGalleryCarousel />
           <View pointerEvents="none" style={styles.overscroll} />
           <View pointerEvents="none" style={styles.clip}>
             <View style={[styles.halo, { width: 420, height: 420, borderRadius: 210, top: -190, right: -160 }]} />
@@ -315,26 +397,26 @@ export default function Home() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (colors, mode) => StyleSheet.create({
   flex: { flex: 1 },
-  page: { flex: 1, backgroundColor: palette.cream },
+  page: { flex: 1, backgroundColor: colors.background },
   content: { paddingBottom: 32 },
-  stage: { backgroundColor: night, paddingHorizontal: 24, paddingBottom: 32, borderBottomLeftRadius: 40, borderBottomRightRadius: 40 },
-  overscroll: { position: 'absolute', left: 0, right: 0, top: -600, height: 600, backgroundColor: night },
+  stage: { position: 'relative', overflow: 'hidden', backgroundColor: mode === 'dark' ? night : colors.burgundy, paddingHorizontal: 24, paddingBottom: 32, borderBottomLeftRadius: 40, borderBottomRightRadius: 40 },
+  overscroll: { position: 'absolute', left: 0, right: 0, top: -600, height: 600, backgroundColor: mode === 'dark' ? night : colors.burgundy },
   clip: { ...StyleSheet.absoluteFillObject, overflow: 'hidden', borderBottomLeftRadius: 40, borderBottomRightRadius: 40 },
   halo: { position: 'absolute', backgroundColor: wine, opacity: 0.45 },
   ring: { position: 'absolute', borderWidth: 1, borderColor: 'rgba(233,180,76,0.3)' },
   greeting: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 32 },
-  medallion: { width: 60, height: 60, borderRadius: 30, backgroundColor: ivory, borderWidth: 2, borderColor: gold, alignItems: 'center', justifyContent: 'center' },
+  medallion: { width: 60, height: 60, borderRadius: 30, backgroundColor: ivory, borderWidth: 2, borderColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
   logo: { width: 46, height: 46 },
   hello: { color: rose, fontSize: 14 },
   name: { color: ivory, fontFamily: serif, fontSize: 26, fontWeight: '700' },
-  planName: { color: gold, fontWeight: '700', fontSize: 15 },
+  planName: { color: colors.accent, fontWeight: '700', fontSize: 15 },
   planDetails: { color: rose, fontSize: 12, lineHeight: 18, marginTop: 4 },
   amount: { color: ivory, fontFamily: serif, fontSize: 52, fontWeight: '700', marginTop: 6, marginBottom: 18 },
   track: { height: 12, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.14)', overflow: 'hidden' },
-  fill: { height: '100%', borderRadius: 6, backgroundColor: gold },
-  percent: { color: gold, fontSize: 12, fontWeight: '700', marginTop: 8 },
+  fill: { height: '100%', borderRadius: 6, backgroundColor: colors.accent },
+  percent: { color: colors.accent, fontSize: 12, fontWeight: '700', marginTop: 8 },
   split: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 14 },
   right: { alignItems: 'flex-end' },
   splitLabel: { color: rose, fontSize: 12 },
@@ -342,25 +424,25 @@ const styles = StyleSheet.create({
   body: { padding: 20, gap: 14 },
   grid: { flexDirection: 'row', gap: 12 },
   card: {
-    backgroundColor: palette.surface, borderRadius: 22, borderWidth: 1, borderColor: palette.border, padding: 18,
+    backgroundColor: colors.surface, borderRadius: 22, borderWidth: 1, borderColor: colors.border, padding: 18,
     shadowColor: night, shadowOpacity: 0.08, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 3,
   },
-  cardLabel: { color: palette.muted, fontSize: 12, fontWeight: '700', marginBottom: 18 },
-  cardValue: { color: palette.ink, fontFamily: serif, fontSize: 22, fontWeight: '700' },
-  section: { color: palette.ink, fontWeight: '800', fontSize: 18, marginBottom: 10 },
-  cycleName: { color: palette.burgundy, fontWeight: '800', fontSize: 16 },
-  cycleStatus: { color: palette.muted, fontSize: 12, fontWeight: '700', marginTop: 4, textTransform: 'capitalize' },
-  days: { color: palette.ink, fontFamily: serif, fontSize: 28, fontWeight: '700', marginTop: 8, marginBottom: 14 },
-  cycleTrack: { height: 6, borderRadius: 3, backgroundColor: palette.border, overflow: 'hidden' },
-  cycleFill: { height: '100%', backgroundColor: palette.burgundy },
-  date: { color: palette.muted, fontSize: 12 },
-  payoutRecord: { borderTopWidth: 1, borderTopColor: palette.border, paddingTop: 14, marginTop: 8, gap: 8 },
-  payoutPosition: { color: palette.muted, fontSize: 12, fontWeight: '700' },
-  payoutAmount: { color: palette.burgundy, fontFamily: serif, fontSize: 26, fontWeight: '800' },
-  payoutDetails: { color: palette.muted, fontSize: 12 },
-  receiptNotice: { color: palette.burgundy, fontSize: 13, fontWeight: '600', lineHeight: 19 },
-  receiptError: { color: '#A12535', fontSize: 13, fontWeight: '700' },
-  receiptButton: { backgroundColor: palette.burgundy, borderRadius: 12, paddingVertical: 13, paddingHorizontal: 16, alignItems: 'center', marginTop: 4 },
+  cardLabel: { color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: 18 },
+  cardValue: { color: colors.text, fontFamily: serif, fontSize: 22, fontWeight: '700' },
+  section: { color: colors.text, fontWeight: '800', fontSize: 18, marginBottom: 10 },
+  cycleName: { color: colors.accent, fontWeight: '800', fontSize: 16 },
+  cycleStatus: { color: colors.muted, fontSize: 12, fontWeight: '700', marginTop: 4, textTransform: 'capitalize' },
+  days: { color: colors.text, fontFamily: serif, fontSize: 28, fontWeight: '700', marginTop: 8, marginBottom: 14 },
+  cycleTrack: { height: 6, borderRadius: 3, backgroundColor: colors.border, overflow: 'hidden' },
+  cycleFill: { height: '100%', backgroundColor: colors.accent },
+  date: { color: colors.muted, fontSize: 12 },
+  payoutRecord: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 14, marginTop: 8, gap: 8 },
+  payoutPosition: { color: colors.muted, fontSize: 12, fontWeight: '700' },
+  payoutAmount: { color: colors.accent, fontFamily: serif, fontSize: 26, fontWeight: '800' },
+  payoutDetails: { color: colors.muted, fontSize: 12 },
+  receiptNotice: { color: colors.accent, fontSize: 13, fontWeight: '600', lineHeight: 19 },
+  receiptError: { color: colors.danger, fontSize: 13, fontWeight: '700' },
+  receiptButton: { backgroundColor: colors.accent, borderRadius: 12, paddingVertical: 13, paddingHorizontal: 16, alignItems: 'center', marginTop: 4 },
   receiptButtonDisabled: { opacity: 0.55 },
-  receiptButtonText: { color: ivory, fontSize: 14, fontWeight: '800' },
+  receiptButtonText: { color: mode === 'dark' ? night : '#FFFFFF', fontSize: 14, fontWeight: '800' },
 });

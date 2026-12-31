@@ -1,29 +1,32 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import { palette } from './theme';
+import { palette, useAppTheme } from './theme';
 
 export function Card({ children, style }) {
-  return <View style={[styles.card, style]}>{children}</View>;
+  const { colors } = useAppTheme();
+  return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }, style]}>{children}</View>;
 }
 
 export function PrimaryButton({ label, onPress, loading, disabled, style }) {
+  const { colors, mode } = useAppTheme();
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled || loading}
-      style={({ pressed }) => [styles.button, pressed && styles.pressed, (disabled || loading) && styles.disabled, style]}
+      style={({ pressed }) => [styles.button, { backgroundColor: colors.accent }, pressed && styles.pressed, (disabled || loading) && styles.disabled, style]}
     >
-      {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>{label}</Text>}
+      {loading ? <ActivityIndicator color={mode === 'dark' ? colors.background : '#fff'} /> : <Text style={[styles.buttonText, { color: mode === 'dark' ? colors.background : '#fff' }]}>{label}</Text>}
     </Pressable>
   );
 }
 
 export function ScreenState({ loading, error, onRetry, children }) {
-  if (loading) return <View style={styles.state}><ActivityIndicator size="large" color={palette.burgundy} /></View>;
+  const { colors } = useAppTheme();
+  if (loading) return <View style={[styles.state, { backgroundColor: colors.background }]}><ActivityIndicator size="large" color={colors.accent} /></View>;
   if (error) return (
-    <View style={styles.state}>
-      <Text style={styles.errorTitle}>Unable to load</Text>
-      <Text style={styles.errorText}>{error}</Text>
+    <View style={[styles.state, { backgroundColor: colors.background }]}>
+      <Text style={[styles.errorTitle, { color: colors.text }]}>Unable to load</Text>
+      <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text>
       {onRetry && <PrimaryButton label="Try again" onPress={onRetry} />}
     </View>
   );

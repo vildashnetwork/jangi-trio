@@ -59,15 +59,43 @@ const publicAuthPaths = new Set([
   '/auth/refresh',
 ]);
 
-async function sendRequest(path, options, accessToken) {
-  return fetch(`${API_URL}${path}`, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      ...(options.headers || {}),
-    },
+function sendNativeFormDataRequest(url, options, headers) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open(options.method || 'GET', url);
+    Object.entries(headers).forEach(([name, value]) => request.setRequestHeader(name, value));
+    request.onload = () => {
+      const body = request.responseText;
+      resolve({
+        status: request.status,
+        ok: request.status >= 200 && request.status < 300,
+        json: async () => {
+          try {
+            return JSON.parse(body);
+          } catch {
+            return null;
+          }
+        },
+      });
+    };
+    request.onerror = () => reject(new Error('Network request failed'));
+    request.ontimeout = () => reject(new Error('Network request timed out'));
+    request.send(options.body);
   });
+}
+
+async function sendRequest(path, options, accessToken) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const headers = {
+    ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    ...(options.headers || {}),
+  };
+  const url = `${API_URL}${path}`;
+  if (isFormData && Platform.OS !== 'web') {
+    return sendNativeFormDataRequest(url, options, headers);
+  }
+  return fetch(url, { ...options, headers });
 }
 
 async function responseData(response) {

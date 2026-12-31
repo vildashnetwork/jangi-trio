@@ -1,26 +1,112 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as ImagePicker from 'expo-image-picker';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, clearSession, getSession, getStoredItem, saveSession, setStoredItem } from '../../src/api';
 import { formatFCFA } from '../../src/components';
 import { uploadProfileImage } from '../../src/cloudinary';
+import { useAppTheme } from '../../src/theme';
 
-const NIGHT = '#0D0610', WINE = '#4A1238', GOLD = '#E9B44C', LIGHT = '#FFF4EA', SOFT = '#B8A6B6', RED = '#FF9A9A', GREEN = '#8CE6AC';
+function ProfileBannerVideo({ uri }) {
+  const player = useVideoPlayer(uri);
+  useEffect(() => {
+    player.muted = true;
+    player.loop = true;
+    player.play();
+    return () => player.pause();
+  }, [player]);
+  return <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="cover" playsInline />;
+}
+
+function ProfileGalleryCarousel() {
+  const [posts, setPosts] = useState([]);
+  const [page, setPage] = useState(0);
+  const [frame, setFrame] = useState({ width: 0, height: 0 });
+  const [focused, setFocused] = useState(false);
+  const scrollRef = useRef(null);
+
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+
+  useEffect(() => {
+    let active = true;
+    api('/gallery')
+      .then((result) => { if (active) setPosts(result.posts || []); })
+      .catch((error) => console.error('Unable to load Profile gallery carousel:', error));
+    return () => { active = false; };
+  }, []);
+
+  const slides = posts.flatMap((post) => {
+    const media = Array.isArray(post.media) && post.media.length ? post.media : [post];
+    return media
+      .filter((item) => item?.mediaUrl && ['image', 'video'].includes(item.mediaType))
+      .map((item, index) => ({ id: `${post._id}-${index}`, item }));
+  }).slice(0, 10);
+
+  useEffect(() => {
+    if (!focused || slides.length < 2 || !frame.width) return undefined;
+    const timer = setTimeout(() => {
+      const next = (page + 1) % slides.length;
+      scrollRef.current?.scrollTo({ x: next * frame.width, animated: true });
+      setPage(next);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [focused, frame.width, page, slides.length]);
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill} onLayout={(event) => {
+      const { width, height } = event.nativeEvent.layout;
+      setFrame((current) => current.width === width && current.height === height ? current : { width, height });
+    }}>
+      {frame.width > 0 && slides.length > 0 ? (
+        <ScrollView
+          ref={scrollRef}
+          style={StyleSheet.absoluteFill}
+          horizontal
+          pagingEnabled
+          showsHorizontalScrollIndicator={false}
+          scrollEventThrottle={32}
+          onMomentumScrollEnd={(event) => setPage(Math.max(0, Math.min(slides.length - 1, Math.round(event.nativeEvent.contentOffset.x / frame.width))))}
+        >
+          {slides.map(({ id, item }, index) => (
+            <View key={id} style={{ width: frame.width, height: frame.height }}>
+              {item.mediaType === 'video'
+                ? focused && page === index
+                  ? <ProfileBannerVideo uri={item.mediaUrl} />
+                  : item.thumbnailUrl
+                    ? <Image source={{ uri: item.thumbnailUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                    : <View style={[StyleSheet.absoluteFill, { backgroundColor: '#17121D' }]} />
+                : <Image source={{ uri: item.mediaUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+      <LinearGradient colors={['rgba(5,3,6,0.68)', 'rgba(5,3,6,0.82)']} style={StyleSheet.absoluteFill} />
+    </View>
+  );
+}
 
 // Each card swings up into place, one after another.
 function Rise({ index, still, style, children }) {
+  const { colors } = useAppTheme();
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (still) { v.setValue(1); return; }
     Animated.spring(v, { toValue: 1, delay: 150 + index * 130, friction: 7, tension: 40, useNativeDriver: true }).start();
   }, [v, index, still]);
   return (
-    <Animated.View style={[styles.card, style, {
+    <Animated.View style={[styles.card, {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      shadowColor: colors.accent,
+      shadowOpacity: colors.background === '#0D0610' ? 0.13 : 0.07,
+    }, style, {
       opacity: v,
       transform: [
         { perspective: 1000 },
@@ -34,43 +120,52 @@ function Rise({ index, still, style, children }) {
 }
 
 function Button({ label, onPress, disabled, loading, outline }) {
+  const { colors, mode } = useAppTheme();
   const off = disabled || loading;
   return (
     <Pressable onPress={onPress} disabled={off} accessibilityRole="button" accessibilityState={{ disabled: off, busy: loading }}
-      style={({ pressed }) => [styles.button, outline && styles.outline, disabled && styles.off, pressed && styles.pressed]}>
-      {loading ? <ActivityIndicator color={outline ? GOLD : NIGHT} />
-        : <Text style={[styles.buttonText, outline && { color: GOLD }]}>{label}</Text>}
+      style={({ pressed }) => [
+        styles.button,
+        outline && styles.outline,
+        { backgroundColor: outline ? 'transparent' : colors.accent, borderColor: colors.accent, borderBottomColor: outline ? colors.border : colors.plum },
+        disabled && styles.off,
+        pressed && styles.pressed,
+      ]}>
+      {loading ? <ActivityIndicator color={outline ? colors.accent : mode === 'dark' ? colors.background : '#FFFFFF'} />
+        : <Text style={[styles.buttonText, { color: outline ? colors.accent : mode === 'dark' ? colors.background : '#FFFFFF' }]}>{label}</Text>}
     </Pressable>
   );
 }
 
 function Heading({ icon, title, note }) {
+  const { colors } = useAppTheme();
   return (
     <View style={styles.row}>
-      <View style={styles.icon}><Ionicons name={icon} size={22} color={GOLD} /></View>
+      <View style={[styles.icon, { backgroundColor: `${colors.accent}24` }]}><Ionicons name={icon} size={22} color={colors.accent} /></View>
       <View style={styles.flex}>
-        <Text style={styles.heading}>{title}</Text>
-        <Text style={styles.muted}>{note}</Text>
+        <Text style={[styles.heading, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.muted, { color: colors.muted }]}>{note}</Text>
       </View>
     </View>
   );
 }
 
 function SecretField({ placeholder, ...props }) {
+  const { colors } = useAppTheme();
   const [hidden, setHidden] = useState(true);
   return (
-    <View style={styles.field}>
+    <View style={[styles.field, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <TextInput {...props} secureTextEntry={hidden} autoCapitalize="none" placeholder={placeholder}
-        placeholderTextColor="#8C7A8A" accessibilityLabel={placeholder} style={styles.input} />
+        placeholderTextColor={colors.muted} accessibilityLabel={placeholder} style={[styles.secretInput, { color: colors.text }]} />
       <Pressable onPress={() => setHidden((h) => !h)} hitSlop={10} accessibilityRole="button" accessibilityLabel={hidden ? 'Show password' : 'Hide password'}>
-        <Ionicons name={hidden ? 'eye-outline' : 'eye-off-outline'} size={20} color={SOFT} />
+        <Ionicons name={hidden ? 'eye-outline' : 'eye-off-outline'} size={20} color={colors.muted} />
       </Pressable>
     </View>
   );
 }
 
 export default function Profile() {
-  const insets = useSafeAreaInsets();
+  const { colors, mode } = useAppTheme();
   const [session, setSession] = useState(null);
   const [nameDraft, setNameDraft] = useState('');
   const [selectedPhoto, setSelectedPhoto] = useState(null);
@@ -97,9 +192,9 @@ export default function Profile() {
     || session?.user?.roles?.includes('president_admin');
 
   useFocusEffect(useCallback(() => {
-    StatusBar.setBarStyle('light-content');
-    return () => StatusBar.setBarStyle('dark-content');
-  }, []));
+    StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
+    return () => StatusBar.setBarStyle(mode === 'dark' ? 'light-content' : 'dark-content');
+  }, [mode]));
 
   useEffect(() => {
     let loop;
@@ -267,37 +362,60 @@ export default function Profile() {
   const profileChanged = nameDraft.trim() !== (session?.user?.name || '')
     || Boolean(selectedPhoto || pendingPictureUrl);
   const turn = (from, to) => spin.interpolate({ inputRange: [0, 1], outputRange: [from, to] });
+  const heroColors = mode === 'dark'
+    ? ['#170D1D', colors.burgundy, '#612041']
+    : ['#4C1835', '#702448', '#A64D63'];
 
   return (
-    <ScrollView style={styles.page} contentContainerStyle={{ paddingBottom: 100 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-      <LinearGradient colors={[NIGHT, WINE, '#7A2450', NIGHT]} locations={[0, 0.45, 0.8, 1]} style={[styles.hero, { paddingTop: insets.top + 28 }]}>
+    <KeyboardAvoidingView
+      style={[styles.page, { backgroundColor: colors.background }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={0}
+    >
+      <ScrollView style={[styles.page, { backgroundColor: colors.background }]} contentContainerStyle={{ paddingBottom: 100 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+      <LinearGradient colors={heroColors} locations={[0, 0.58, 1]} style={[styles.hero, { paddingTop: 24 }]}>
+        <ProfileGalleryCarousel />
+        <View style={styles.heroEyebrow}>
+          <Ionicons name="sparkles" size={14} color={colors.champagne} />
+          <Text style={[styles.heroEyebrowText, { color: colors.champagne }]}>YOUR ACCOUNT</Text>
+        </View>
         <View style={styles.stage}>
           {[[180, '68deg', '35deg', '0deg', '360deg'], [180, '68deg', '-35deg', '360deg', '0deg']].map(([size, x, y, from, to]) => (
-            <Animated.View key={y} style={[styles.ring, { width: size, height: size, borderRadius: size / 2, transform: [{ perspective: 800 }, { rotateY: y }, { rotateX: x }, { rotate: turn(from, to) }] }]}>
-              <View style={styles.moon} />
+            <Animated.View key={y} style={[styles.ring, { width: size, height: size, borderRadius: size / 2, borderColor: `${colors.champagne}88`, transform: [{ perspective: 800 }, { rotateY: y }, { rotateX: x }, { rotate: turn(from, to) }] }]}>
+              <View style={[styles.moon, { backgroundColor: colors.champagne }]} />
             </Animated.View>
           ))}
-          <View style={styles.avatar}>
-            {profilePicture ? <Image source={{ uri: profilePicture }} style={styles.avatarImage} /> : <Text style={styles.initials}>{initials}</Text>}
+          <View style={[styles.avatar, { backgroundColor: colors.accent, borderColor: colors.surface, shadowColor: colors.champagne }]}>
+            {profilePicture ? <Image source={{ uri: profilePicture }} style={styles.avatarImage} /> : <Text style={[styles.initials, { color: mode === 'dark' ? colors.background : '#FFF4EA' }]}>{initials}</Text>}
           </View>
         </View>
-        <Text style={styles.name}>{name}</Text>
-        <Text style={styles.muted}>{session?.user?.email}</Text>
-        {isJangiAdmin ? <Text style={styles.badge}>Jangi administrator</Text> : null}
+        <Text style={[styles.name, { color: colors.text }]}>{name}</Text>
+        <View style={styles.emailLine}>
+          <Ionicons name="mail-outline" size={15} color={colors.rose} />
+          <Text style={[styles.heroEmail, { color: colors.rose }]} numberOfLines={1}>{session?.user?.email || 'Member account'}</Text>
+        </View>
+        <View style={[styles.badge, { borderColor: `${colors.champagne}88`, backgroundColor: `${colors.champagne}1A` }]}>
+          <Ionicons name={isJangiAdmin ? 'shield-checkmark' : 'people'} size={13} color={colors.champagne} />
+          <Text style={[styles.badgeText, { color: colors.champagne }]}>{isJangiAdmin ? 'Jangi administrator' : 'Jangi member'}</Text>
+        </View>
       </LinearGradient>
 
       <View style={styles.body}>
+        <View style={styles.sectionIntro}>
+          <Text style={[styles.sectionKicker, { color: colors.accent }]}>ACCOUNT & SECURITY</Text>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Personal settings</Text>
+        </View>
         <Rise index={0} still={still}>
           <Heading icon="person" title="Edit profile" note="Update your display name and profile picture." />
           <TextInput
             value={nameDraft}
             onChangeText={(value) => { setNameDraft(value); setProfileSaved(false); }}
             placeholder="Your name"
-            placeholderTextColor="#8C7A8A"
+            placeholderTextColor={colors.muted}
             autoCapitalize="words"
             maxLength={100}
             accessibilityLabel="Profile name"
-            style={styles.input}
+            style={[styles.profileInput, { color: colors.text, backgroundColor: colors.surface, borderColor: colors.border }]}
           />
           <Button
             label={selectedPhoto || session?.user?.picture ? 'Change profile picture' : 'Choose profile picture'}
@@ -305,9 +423,9 @@ export default function Profile() {
             disabled={profileSaving}
             outline
           />
-          {selectedPhoto ? <Text style={styles.muted}>New photo selected. Save to upload and apply it.</Text> : null}
-          {profileError ? <Text style={styles.error}>{profileError}</Text> : null}
-          {profileSaved ? <Text style={styles.success}>Your profile was updated.</Text> : null}
+          {selectedPhoto ? <Text style={[styles.muted, { color: colors.muted }]}>New photo selected. Save to upload and apply it.</Text> : null}
+          {profileError ? <Text style={[styles.error, { color: colors.danger }]}>{profileError}</Text> : null}
+          {profileSaved ? <Text style={[styles.success, { color: colors.success }]}>Your profile was updated.</Text> : null}
           <Button
             label="Save profile"
             onPress={updateProfile}
@@ -325,19 +443,24 @@ export default function Profile() {
               return (
                 <Pressable key={plan.code} onPress={() => { setSelectedPlanCode(plan.code); setPlanSaved(false); }}
                   accessibilityRole="radio" accessibilityState={{ checked: selected }}
-                  style={({ pressed }) => [styles.plan, selected && styles.planOn, pressed && styles.pressed]}>
+                  style={({ pressed }) => [
+                    styles.plan,
+                    { borderColor: colors.border },
+                    selected && { borderColor: colors.accent, backgroundColor: `${colors.accent}14` },
+                    pressed && styles.pressed,
+                  ]}>
                   <View style={styles.flex}>
-                    <Text style={styles.heading}>{plan.name}</Text>
-                    <Text style={styles.amount}>{formatFCFA(plan.monthlyAmount)}</Text>
-                    <Text style={styles.muted}>per month · {formatFCFA(total)} over {plan.durationMonths} months</Text>
+                    <Text style={[styles.heading, { color: colors.text }]}>{plan.name}</Text>
+                    <Text style={[styles.amount, { color: colors.accent }]}>{formatFCFA(plan.monthlyAmount)}</Text>
+                    <Text style={[styles.muted, { color: colors.muted }]}>per month · {formatFCFA(total)} over {plan.durationMonths} months</Text>
                   </View>
-                  <Ionicons name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={30} color={selected ? GOLD : SOFT} />
+                  <Ionicons name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={30} color={selected ? colors.accent : colors.muted} />
                 </Pressable>
               );
             })}
-            {membership?.plan?.name ? <Text style={styles.muted}>Current plan: {membership.plan.name}</Text> : null}
-            {planError ? <Text style={styles.error}>{planError}</Text> : null}
-            {planSaved ? <Text style={styles.success}>Your Jangi plan was updated.</Text> : null}
+            {membership?.plan?.name ? <Text style={[styles.muted, { color: colors.muted }]}>Current plan: {membership.plan.name}</Text> : null}
+            {planError ? <Text style={[styles.error, { color: colors.danger }]}>{planError}</Text> : null}
+            {planSaved ? <Text style={[styles.success, { color: colors.success }]}>Your Jangi plan was updated.</Text> : null}
             <Button label="Save Jangi plan" onPress={updateJangiPlan} loading={planLoading}
               disabled={!selectedPlanCode || selectedPlanCode === membership?.plan?.code} />
           </Rise>
@@ -348,7 +471,7 @@ export default function Profile() {
             <Heading icon="finger-print" title="Biometric unlock" note={available ? 'Use your device security' : 'Not available on this device'} />
           </View>
           <Switch value={biometricEnabled} onValueChange={toggleBiometric} disabled={!available}
-            trackColor={{ true: GOLD, false: '#3A2A40' }} thumbColor={LIGHT} accessibilityLabel="Biometric unlock" />
+            trackColor={{ true: colors.accent, false: colors.border }} thumbColor={mode === 'dark' ? colors.text : '#FFFFFF'} accessibilityLabel="Biometric unlock" />
         </Rise>
 
         <Rise index={3} still={still}>
@@ -357,53 +480,61 @@ export default function Profile() {
             <SecretField value={currentPassword} onChangeText={setCurrentPassword} autoComplete="current-password" textContentType="password" placeholder="Current password" />
           ) : null}
           <SecretField value={newPassword} onChangeText={setNewPassword} autoComplete="new-password" textContentType="newPassword" placeholder="New password" />
-          <View style={styles.meter}>
-            <View style={[styles.meterFill, { width: `${Math.min(100, (newPassword.length / 8) * 100)}%`, backgroundColor: newPassword.length >= 8 ? GREEN : GOLD }]} />
+          <View style={[styles.meter, { backgroundColor: colors.border }]}>
+            <View style={[styles.meterFill, { width: `${Math.min(100, (newPassword.length / 8) * 100)}%`, backgroundColor: newPassword.length >= 8 ? colors.success : colors.accent }]} />
           </View>
-          <Text style={styles.muted}>{newPassword.length >= 8 ? 'Length is good.' : 'At least 8 characters.'}</Text>
-          {passwordError ? <Text style={styles.error}>{passwordError}</Text> : null}
-          {passwordSaved ? <Text style={styles.success}>Email password saved.</Text> : null}
+          <Text style={[styles.muted, { color: colors.muted }]}>{newPassword.length >= 8 ? 'Length is good.' : 'At least 8 characters.'}</Text>
+          {passwordError ? <Text style={[styles.error, { color: colors.danger }]}>{passwordError}</Text> : null}
+          {passwordSaved ? <Text style={[styles.success, { color: colors.success }]}>Email password saved.</Text> : null}
           <Button label={session?.user?.hasPassword ? 'Change password' : 'Add email password'} onPress={updatePassword} loading={passwordLoading}
             disabled={!session?.accessToken || newPassword.length < 8 || (session?.user?.hasPassword && !currentPassword)} />
         </Rise>
 
         <Button outline label="Sign out" onPress={signOut} />
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: NIGHT },
+  page: { flex: 1 },
   flex: { flex: 1 },
-  hero: { alignItems: 'center', paddingHorizontal: 24, paddingBottom: 30 },
+  hero: { alignItems: 'center', paddingHorizontal: 24, paddingBottom: 30, overflow: 'hidden' },
+  heroEyebrow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: -4 },
+  heroEyebrowText: { fontSize: 11, fontWeight: '800', letterSpacing: 1.7 },
   stage: { width: 200, height: 170, alignItems: 'center', justifyContent: 'center' },
-  ring: { position: 'absolute', alignItems: 'center', borderWidth: 2, borderColor: 'rgba(233,180,76,0.55)' },
-  moon: { width: 14, height: 14, borderRadius: 7, marginTop: -8, backgroundColor: LIGHT },
-  avatar: { width: 92, height: 92, borderRadius: 46, alignItems: 'center', justifyContent: 'center', backgroundColor: GOLD, borderWidth: 5, borderColor: '#FFE3A8', borderBottomColor: '#9A6A18', elevation: 14, shadowColor: GOLD, shadowOpacity: 0.8, shadowRadius: 20 },
+  ring: { position: 'absolute', alignItems: 'center', borderWidth: 1.5 },
+  moon: { width: 14, height: 14, borderRadius: 7, marginTop: -8 },
+  avatar: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', borderWidth: 4, elevation: 12, shadowOpacity: 0.55, shadowRadius: 20 },
   avatarImage: { width: '100%', height: '100%', borderRadius: 46 },
-  initials: { color: NIGHT, fontSize: 30, fontWeight: '900' },
-  name: { color: LIGHT, fontSize: 32, fontWeight: '900', textAlign: 'center', marginTop: 10 },
-  badge: { color: GOLD, fontWeight: '800', marginTop: 10, borderWidth: 1, borderColor: GOLD, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 5 },
-  body: { paddingHorizontal: 20, gap: 16 },
-  card: { padding: 18, borderRadius: 24, gap: 12, backgroundColor: '#1C0D20', borderWidth: 1, borderColor: 'rgba(233,180,76,0.25)' },
+  initials: { fontSize: 30, fontWeight: '900' },
+  name: { fontSize: 30, fontWeight: '900', textAlign: 'center', marginTop: 8, maxWidth: '100%' },
+  emailLine: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 5 },
+  heroEmail: { fontSize: 14, fontWeight: '500', flexShrink: 1 },
+  badge: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 12, borderWidth: 1, borderRadius: 999, paddingHorizontal: 13, paddingVertical: 6 },
+  badgeText: { fontSize: 12, fontWeight: '800' },
+  body: { paddingHorizontal: 20, paddingTop: 24, paddingBottom: 14, gap: 16 },
+  sectionIntro: { gap: 4, marginBottom: 2 },
+  sectionKicker: { fontSize: 11, fontWeight: '800', letterSpacing: 1.5 },
+  sectionTitle: { fontSize: 24, fontWeight: '900' },
+  card: { padding: 18, borderRadius: 24, gap: 12, borderWidth: 1, shadowOffset: { width: 0, height: 8 }, shadowRadius: 18, elevation: 3 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  icon: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(233,180,76,0.14)' },
-  heading: { color: LIGHT, fontSize: 17, fontWeight: '900' },
-  muted: { color: SOFT, fontSize: 13, lineHeight: 19 },
-  plan: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 18, borderWidth: 1.5, borderColor: 'rgba(255,255,255,0.14)' },
-  planOn: { borderColor: GOLD, backgroundColor: WINE },
-  amount: { color: GOLD, fontSize: 28, fontWeight: '900', marginTop: 6 },
-  input: { color: LIGHT, padding: 14, minHeight: 52, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
-  field: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.07)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
-  input: { flex: 1, color: LIGHT, minHeight: 54 },
-  meter: { height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.12)' },
+  icon: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  heading: { fontSize: 17, fontWeight: '900' },
+  muted: { fontSize: 13, lineHeight: 19 },
+  plan: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 18, borderWidth: 1.5 },
+  amount: { fontSize: 27, fontWeight: '900', marginTop: 6 },
+  profileInput: { padding: 14, minHeight: 52, borderRadius: 16, borderWidth: 1 },
+  field: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, borderRadius: 16, borderWidth: 1 },
+  secretInput: { flex: 1, minHeight: 54 },
+  meter: { height: 6, borderRadius: 3, overflow: 'hidden' },
   meterFill: { height: '100%' },
-  error: { color: RED },
-  success: { color: GREEN, fontWeight: '700' },
-  button: { minHeight: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, backgroundColor: GOLD, borderWidth: 1, borderColor: GOLD, borderBottomWidth: 5, borderBottomColor: '#9A6A18' },
-  outline: { backgroundColor: 'transparent', borderBottomWidth: 1, borderBottomColor: GOLD },
-  buttonText: { color: NIGHT, fontSize: 16, fontWeight: '900' },
+  error: { fontWeight: '600' },
+  success: { fontWeight: '700' },
+  button: { minHeight: 54, borderRadius: 27, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, borderWidth: 1, borderBottomWidth: 4 },
+  outline: { backgroundColor: 'transparent', borderBottomWidth: 1 },
+  buttonText: { fontSize: 16, fontWeight: '900' },
   off: { opacity: 0.45 },
   pressed: { transform: [{ scale: 0.97 }] },
 });
