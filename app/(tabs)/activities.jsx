@@ -654,7 +654,21 @@ export default function Activities() {
   useEffect(() => {
     let active = true;
     getStoredItem('chatPushToken')
-      .then((token) => { if (active) setNotificationEnabled(Boolean(token)); })
+      .then(async (token) => {
+        if (!active) return;
+        setNotificationEnabled(Boolean(token));
+        if (Platform.OS === 'web' && token === 'web-browser'
+          && globalThis.Notification?.permission === 'granted') {
+          try {
+            await enableChatNotifications();
+          } catch (notificationError) {
+            if (active) {
+              setNotificationEnabled(false);
+              setError(notificationError.message || 'Unable to enable persistent browser notifications.');
+            }
+          }
+        }
+      })
       .catch((storageError) => { if (active) setError(storageError.message || 'Unable to read notification settings.'); });
     return () => { active = false; };
   }, []);
@@ -788,7 +802,7 @@ export default function Activities() {
     try {
       const result = await sendChatNotificationTest();
       setNotice(Platform.OS === 'web'
-        ? 'Browser notification sent. Check your system notification settings.'
+        ? 'Persistent browser test notification sent. Check your phone notification settings.'
         : result.failures?.length
           ? `Expo accepted ${result.accepted} test alert(s); ${result.failures.length} were rejected.`
           : 'Expo accepted the test alert. Check this device’s notification settings.');

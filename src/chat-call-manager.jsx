@@ -1,10 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useRouter, useSegments } from 'expo-router';
+import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
 import { io } from 'socket.io-client';
-import { API_URL, api, getSession, getStoredItem } from './api';
+import { API_URL, api, getSession } from './api';
 import ChatVideoCall from './ChatVideoCall';
 import { useAppTheme } from './theme';
 
@@ -13,10 +13,14 @@ const SOCKET_URL = API_URL.replace(/\/api\/?$/, '');
 const ringtone = require('../assets/incoming-call.wav');
 
 export function ChatCallProvider({ children, locked = false }) {
-  const router = useRouter();
   const segments = useSegments();
+  const searchParams = useGlobalSearchParams();
   const { colors } = useAppTheme();
   const routeGroup = segments[0] || '';
+  const notificationAction = typeof searchParams.incomingCallAction === 'string'
+    ? searchParams.incomingCallAction
+    : '';
+  const notificationRoomName = typeof searchParams.roomName === 'string' ? searchParams.roomName : '';
   const [callState, setCallState] = useState(null);
   const [liveCall, setLiveCall] = useState(null);
   const [incomingCall, setIncomingCall] = useState(null);
@@ -32,8 +36,7 @@ export function ChatCallProvider({ children, locked = false }) {
   const lockedRef = useRef(locked);
   const refreshingSocketAuthRef = useRef(false);
   const declinedRoomRef = useRef(null);
-  const notifiedRoomRef = useRef(null);
-  const browserNotificationRef = useRef(null);
+  const handledNotificationActionsRef = useRef(new Set());
   const player = useAudioPlayer(ringtone);
 
   const publishCallActivity = useCallback(() => {
@@ -62,31 +65,6 @@ export function ChatCallProvider({ children, locked = false }) {
     publishCallActivity();
   }, [locked, publishCallActivity]);
 
-  const showBrowserCallNotification = useCallback(async (call) => {
-    if (Platform.OS !== 'web') return;
-    const BrowserNotification = globalThis.Notification;
-    if (typeof BrowserNotification !== 'function' || BrowserNotification.permission !== 'granted') return;
-    try {
-      if (await getStoredItem('chatPushToken') !== 'web-browser') return;
-      const callerName = call.participants.find((participant) => String(participant.id) === String(call.startedBy))?.name
-        || 'A Jangi member';
-      const notification = new BrowserNotification('Incoming Jangi group call', {
-        body: `${callerName} is calling the Jangi group.`,
-        icon: '/favicon.ico',
-        tag: `jangi-call-${call.roomName}`,
-        requireInteraction: true,
-      });
-      notification.onclick = () => {
-        notification.close();
-        window.focus();
-        router.push('/(tabs)/activities');
-      };
-      browserNotificationRef.current = notification;
-    } catch (error) {
-      console.error('Unable to show the incoming browser call notification:', error);
-    }
-  }, [router]);
-
   const handleCallState = useCallback((call) => {
     setCallState(call);
     if (!call) {
@@ -95,9 +73,6 @@ export function ChatCallProvider({ children, locked = false }) {
       setMinimized(false);
       setCallError('');
       declinedRoomRef.current = null;
-      notifiedRoomRef.current = null;
-      browserNotificationRef.current?.close();
-      browserNotificationRef.current = null;
       return;
     }
 
@@ -110,18 +85,12 @@ export function ChatCallProvider({ children, locked = false }) {
     if (isParticipant) {
       setIncomingCall(null);
       setCallError('');
-      browserNotificationRef.current?.close();
-      browserNotificationRef.current = null;
       return;
     }
     if (call.startedBy === memberId || declinedRoomRef.current === call.roomName) return;
 
     setIncomingCall(call);
-    if (notifiedRoomRef.current !== call.roomName) {
-      notifiedRoomRef.current = call.roomName;
-      void showBrowserCallNotification(call);
-    }
-  }, [showBrowserCallNotification]);
+  }, []);
 
   const synchronizeSession = useCallback((session) => {
     const accessToken = session.accessToken;
@@ -242,8 +211,6 @@ export function ChatCallProvider({ children, locked = false }) {
       setIncomingCall(null);
       setMinimized(false);
       declinedRoomRef.current = null;
-      browserNotificationRef.current?.close();
-      browserNotificationRef.current = null;
     } catch (error) {
       if (joinedRoomName) socketRef.current?.emit('chat:call:leave', { roomName: joinedRoomName });
       setCallError(error.message || 'Unable to join the group video call.');
@@ -266,9 +233,37 @@ export function ChatCallProvider({ children, locked = false }) {
     if (incomingCall) declinedRoomRef.current = incomingCall.roomName;
     setIncomingCall(null);
     setCallError('');
-    browserNotificationRef.current?.close();
-    browserNotificationRef.current = null;
   }, [incomingCall]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !notificationRoomName) return;
+    if (!['answer', 'decline', 'open'].includes(notificationAction)) return;
+    const actionKey = `${notificationAction}:${notificationRoomName}`;
+    if (handledNotificationActionsRef.current.has(actionKey)) return;
+
+    if (notificationAction === 'decline') {
+      handledNotificationActionsRef.current.add(actionKey);
+      declinedRoomRef.current = notificationRoomName;
+      setIncomingCall((current) => current?.roomName === notificationRoomName ? null : current);
+      return;
+    }
+    if (notificationAction === 'open') {
+      handledNotificationActionsRef.current.add(actionKey);
+      return;
+    }
+    if (locked || !callConnected || callJoining || incomingCall?.roomName !== notificationRoomName) return;
+
+    handledNotificationActionsRef.current.add(actionKey);
+    void acceptIncomingCall();
+  }, [
+    acceptIncomingCall,
+    callConnected,
+    callJoining,
+    incomingCall,
+    locked,
+    notificationAction,
+    notificationRoomName,
+  ]);
 
   const closeCall = useCallback(async (endForEveryone = false) => {
     const call = liveCall?.call;

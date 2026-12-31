@@ -3,18 +3,79 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { api, deleteStoredItem, getStoredItem, setStoredItem } from './api';
 
+function decodeVapidKey(value) {
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+  return Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
+}
+
+function sameKey(first, second) {
+  return first?.byteLength === second.byteLength
+    && first.every((byte, index) => byte === second[index]);
+}
+
+function storedWebEndpoint(value) {
+  try {
+    const stored = JSON.parse(value);
+    return stored.kind === 'web-push' ? stored.endpoint : null;
+  } catch {
+    return null;
+  }
+}
+
+async function enableWebPushNotifications() {
+  if (typeof globalThis.Notification !== 'function') {
+    throw new Error('This browser does not support system notifications.');
+  }
+  if (!('serviceWorker' in navigator) || !('PushManager' in globalThis)) {
+    throw new Error('This browser does not support persistent push notifications. Install Jangi as a home-screen app on iPhone or use a supported Android browser.');
+  }
+  const isAppleMobile = /iphone|ipad|ipod/i.test(navigator.userAgent || '')
+    || (/macintosh/i.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1);
+  if (isAppleMobile && !navigator.standalone && !window.matchMedia('(display-mode: standalone)').matches) {
+    throw new Error('On iPhone or iPad, first install Jangi with Safari’s Share → Add to Home Screen, then enable call alerts from the installed app.');
+  }
+
+  let permission = globalThis.Notification.permission;
+  if (permission === 'default') permission = await globalThis.Notification.requestPermission();
+  if (permission !== 'granted') {
+    throw new Error('Browser notification permission was not granted. Allow notifications for Jangi Management and try again.');
+  }
+
+  const { publicKey } = await api('/notifications/web-push-key');
+  const registration = await navigator.serviceWorker.register('/sw.js');
+  await navigator.serviceWorker.ready;
+  const applicationServerKey = decodeVapidKey(publicKey);
+  let subscription = await registration.pushManager.getSubscription();
+  const existingKey = subscription?.options.applicationServerKey;
+  if (subscription && existingKey && !sameKey(new Uint8Array(existingKey), applicationServerKey)) {
+    await api('/notifications/web-push-subscription', {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint: subscription.endpoint }),
+    });
+    await subscription.unsubscribe();
+    subscription = null;
+  }
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey,
+    });
+  }
+  await api('/notifications/web-push-subscription', {
+    method: 'PUT',
+    body: JSON.stringify(subscription.toJSON()),
+  });
+  await setStoredItem('chatPushToken', JSON.stringify({
+    kind: 'web-push',
+    endpoint: subscription.endpoint,
+  }));
+  return subscription.endpoint;
+}
+
 export async function enableChatNotifications() {
   if (Platform.OS === 'web') {
-    if (typeof globalThis.Notification !== 'function') {
-      throw new Error('This browser does not support system notifications.');
-    }
-    let permission = globalThis.Notification.permission;
-    if (permission === 'default') permission = await globalThis.Notification.requestPermission();
-    if (permission !== 'granted') {
-      throw new Error('Browser notification permission was not granted. Allow notifications for Jangi Management and try again.');
-    }
-    await setStoredItem('chatPushToken', 'web-browser');
-    return 'web-browser';
+    return enableWebPushNotifications();
   }
   if (Constants.appOwnership === 'expo') {
     throw new Error('Remote push notifications require a Jangi development or production build; Expo Go does not support them.');
@@ -48,6 +109,16 @@ export async function disableChatNotifications() {
   const token = await getStoredItem('chatPushToken');
   if (!token) return;
   if (Platform.OS === 'web') {
+    const endpoint = storedWebEndpoint(token);
+    if (endpoint) {
+      await api('/notifications/web-push-subscription', {
+        method: 'DELETE',
+        body: JSON.stringify({ endpoint }),
+      });
+      const registration = await navigator.serviceWorker.getRegistration('/');
+      const subscription = await registration?.pushManager.getSubscription();
+      if (subscription?.endpoint === endpoint) await subscription.unsubscribe();
+    }
     await deleteStoredItem('chatPushToken');
     return;
   }
@@ -60,19 +131,12 @@ export async function disableChatNotifications() {
 
 export async function sendChatNotificationTest() {
   if (Platform.OS === 'web') {
-    if (await getStoredItem('chatPushToken') !== 'web-browser'
+    const token = await getStoredItem('chatPushToken');
+    if (!storedWebEndpoint(token || '')
       || globalThis.Notification?.permission !== 'granted') {
       throw new Error('Enable browser notifications before sending a test alert.');
     }
-    const notification = new globalThis.Notification('Jangi notifications are working', {
-      body: 'This browser can show incoming group-call alerts.',
-      tag: 'jangi-notification-test',
-    });
-    notification.onclick = () => {
-      notification.close();
-      window.focus();
-    };
-    return { browser: true };
+    return api('/notifications/web-push-test', { method: 'POST', body: JSON.stringify({}) });
   }
   return api('/notifications/push-test', { method: 'POST', body: JSON.stringify({}) });
 }
