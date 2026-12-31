@@ -55,6 +55,8 @@ const publicAuthPaths = new Set([
   '/auth/google/exchange',
   '/auth/email/login',
   '/auth/email/register',
+  '/auth/email/forgot-password',
+  '/auth/email/reset-password',
   '/auth/register',
   '/auth/refresh',
 ]);
