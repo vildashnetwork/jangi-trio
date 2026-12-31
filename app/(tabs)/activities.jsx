@@ -732,14 +732,14 @@ export default function Activities() {
       if (notificationEnabled) {
         await disableChatNotifications();
         setNotificationEnabled(false);
-        setNotice('Chat alerts are turned off on this device.');
+        setNotice('Jangi notifications are turned off on this device.');
       } else {
         await enableChatNotifications();
         setNotificationEnabled(true);
-        setNotice('Chat alerts are enabled on this device.');
+        setNotice('Jangi notifications are enabled on this device.');
       }
     } catch (notificationError) {
-      setError(notificationError.message || 'Unable to update chat notifications.');
+      setError(notificationError.message || 'Unable to update Jangi notifications.');
     } finally {
       setNotificationBusy(false);
     }
@@ -802,7 +802,7 @@ export default function Activities() {
     try {
       const result = await sendChatNotificationTest();
       setNotice(Platform.OS === 'web'
-        ? 'Persistent browser test notification sent. Check your phone notification settings.'
+        ? 'Persistent app test notification sent. Check your device notification settings.'
         : result.failures?.length
           ? `Expo accepted ${result.accepted} test alert(s); ${result.failures.length} were rejected.`
           : 'Expo accepted the test alert. Check this device’s notification settings.');
@@ -1429,7 +1429,7 @@ export default function Activities() {
             </Pressable>
             <Pressable onPress={handleNotificationSetting} disabled={notificationBusy}
               style={styles.headerActionButton} accessibilityRole="button"
-              accessibilityLabel={notificationEnabled ? 'Turn off chat notifications' : 'Enable chat notifications'}>
+              accessibilityLabel={notificationEnabled ? 'Turn off Jangi notifications' : 'Enable Jangi notifications'}>
               {notificationBusy
                 ? <ActivityIndicator size="small" color="#FFFFFF" />
                 : <Ionicons name={notificationEnabled ? 'notifications' : 'notifications-off-outline'} size={19} color="#FFFFFF" />}

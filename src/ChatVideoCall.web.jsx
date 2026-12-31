@@ -49,18 +49,17 @@ function AudioFeed({ track, onPlaybackError }) {
   });
 }
 
-function ParticipantTile({ participant, colors }) {
+function ParticipantTile({ participant, colors, compact = false, onPress }) {
   const camera = participant.getTrackPublication(Track.Source.Camera);
   const cameraTrack = camera?.isMuted ? null : camera?.track;
   const name = participant.name || participant.identity;
-
-  return (
-    <View style={[styles.tile, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+  const content = (
+    <>
       {cameraTrack ? (
         <VideoFeed track={cameraTrack} />
       ) : (
         <View style={styles.cameraOff}>
-          <Ionicons name="person-circle-outline" size={58} color={colors.muted} />
+          <Ionicons name="person-circle-outline" size={compact ? 36 : 74} color={colors.muted} />
           <Text style={[styles.participantName, { color: colors.text }]} numberOfLines={1}>
             {name}{participant.isLocal ? ' · You' : ''}
           </Text>
@@ -68,9 +67,71 @@ function ParticipantTile({ participant, colors }) {
         </View>
       )}
       {cameraTrack ? (
-        <Text style={styles.videoName} numberOfLines={1}>
+        <Text style={[styles.videoName, compact && styles.compactVideoName]} numberOfLines={1}>
           {name}{participant.isLocal ? ' · You' : ''}
         </Text>
+      ) : null}
+    </>
+  );
+
+  const tile = (
+    <View style={[
+      styles.tile,
+      compact && styles.compactTile,
+      { backgroundColor: colors.surface, borderColor: colors.border },
+    ]}>
+      {content}
+      {onPress ? (
+        <View style={styles.swapBadge}>
+          <Ionicons name="swap-vertical" size={14} color="#FFFFFF" />
+        </View>
+      ) : null}
+    </View>
+  );
+  if (!onPress) return tile;
+  return (
+    <Pressable
+      style={styles.selectableTile}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Show ${name} in the main view`}
+    >
+      {tile}
+    </Pressable>
+  );
+}
+
+function ParticipantStage({ participants, colors, featuredIdentity, onFeature, landscape }) {
+  const featuredParticipant = participants.find((participant) => participant.identity === featuredIdentity)
+    || participants.find((participant) => !participant.isLocal)
+    || participants[0];
+  const sideParticipants = participants.filter((participant) => participant !== featuredParticipant);
+
+  return (
+    <View style={[styles.stageLayout, landscape && styles.landscapeStage]}>
+      <View style={styles.featuredStage}>
+        {featuredParticipant ? (
+          <ParticipantTile participant={featuredParticipant} colors={colors} />
+        ) : (
+          <View style={[styles.emptyStage, { backgroundColor: colors.surface }]}>
+            <ActivityIndicator color={colors.accent} />
+            <Text style={[styles.statusText, { color: colors.muted }]}>Connecting to the group call…</Text>
+          </View>
+        )}
+      </View>
+      {sideParticipants.length ? (
+        <View style={[styles.sideRail, landscape && styles.landscapeSideRail]}>
+          {sideParticipants.map((participant) => (
+            <View key={participant.identity} style={[styles.sideTileWrap, landscape && styles.landscapeSideTileWrap]}>
+              <ParticipantTile
+                participant={participant}
+                colors={colors}
+                compact
+                onPress={() => onFeature(participant.identity)}
+              />
+            </View>
+          ))}
+        </View>
       ) : null}
     </View>
   );
@@ -109,7 +170,7 @@ export default function ChatVideoCall({
   onLeave,
   onEnd,
 }) {
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const roomRef = useRef(null);
   const [participants, setParticipants] = useState([]);
   const [connectionState, setConnectionState] = useState('connecting');
@@ -119,6 +180,7 @@ export default function ChatVideoCall({
   const [mediaBusy, setMediaBusy] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [error, setError] = useState('');
+  const [featuredIdentity, setFeaturedIdentity] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -234,7 +296,7 @@ export default function ChatVideoCall({
   };
 
   const canEndCall = call?.startedBy === currentUserId;
-  const columns = width < 620 ? 1 : 2;
+  const landscape = width > height && width >= 600;
   const connectionLabel = connectionState === 'connected'
     ? 'Connected'
     : connectionState === 'reconnecting'
@@ -280,17 +342,13 @@ export default function ChatVideoCall({
           ) : null}
 
           <View style={styles.participantGrid}>
-            {participants.map((participant) => (
-              <View
-                key={participant.identity}
-                style={[
-                  styles.tileWrap,
-                  { width: columns === 1 ? '100%' : '49%', height: columns === 1 ? 250 : 340 },
-                ]}
-              >
-                <ParticipantTile participant={participant} colors={colors} />
-              </View>
-            ))}
+            <ParticipantStage
+              participants={participants}
+              colors={colors}
+              featuredIdentity={featuredIdentity}
+              onFeature={setFeaturedIdentity}
+              landscape={landscape}
+            />
             {connecting ? (
               <View style={styles.connecting}>
                 <ActivityIndicator color={colors.accent} />
@@ -373,14 +431,25 @@ const styles = StyleSheet.create({
   error: { paddingHorizontal: 16, paddingVertical: 8, textAlign: 'center', fontSize: 13 },
   audioButton: { alignSelf: 'center', borderRadius: 99, paddingHorizontal: 18, paddingVertical: 10 },
   audioButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
-  participantGrid: { flex: 1, width: '100%', maxWidth: 1120, alignSelf: 'center', flexDirection: 'row', flexWrap: 'wrap', alignContent: 'center', justifyContent: 'center', gap: 8, padding: 10 },
-  tileWrap: { maxWidth: 760 },
-  tile: { flex: 1, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  participantGrid: { flex: 1, minHeight: 0, width: '100%', maxWidth: 1400, alignSelf: 'center', padding: 10 },
+  stageLayout: { flex: 1, minHeight: 0, position: 'relative' },
+  landscapeStage: { flexDirection: 'row', gap: 10 },
+  featuredStage: { flex: 1, minWidth: 0, minHeight: 0 },
+  emptyStage: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, borderRadius: 18 },
+  sideRail: { position: 'absolute', top: 12, right: 12, width: 112, gap: 8 },
+  landscapeSideRail: { position: 'relative', top: 0, right: 0, width: 150, justifyContent: 'center' },
+  sideTileWrap: { width: '100%', height: 142 },
+  landscapeSideTileWrap: { height: 185 },
+  selectableTile: { flex: 1, minHeight: 0 },
+  tile: { flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  compactTile: { borderRadius: 14, borderWidth: 2 },
+  swapBadge: { position: 'absolute', top: 7, right: 7, width: 25, height: 25, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
   cameraOff: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center', gap: 5, padding: 12 },
   participantName: { maxWidth: '90%', fontSize: 14, fontWeight: '700', textAlign: 'center' },
   cameraOffText: { fontSize: 12, textAlign: 'center' },
   videoName: { position: 'absolute', left: 8, bottom: 8, maxWidth: '90%', overflow: 'hidden', borderRadius: 99, backgroundColor: 'rgba(0,0,0,0.6)', color: '#FFFFFF', paddingHorizontal: 9, paddingVertical: 5, fontSize: 11, fontWeight: '700' },
-  connecting: { minHeight: 100, width: '100%', alignItems: 'center', justifyContent: 'center', gap: 12 },
+  compactVideoName: { left: 4, bottom: 4, fontSize: 9, paddingHorizontal: 6, paddingVertical: 3 },
+  connecting: { position: 'absolute', alignSelf: 'center', bottom: 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 99, backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 12, paddingVertical: 7 },
   statusText: { fontSize: 13, textAlign: 'center' },
   controlsPanel: { gap: 10, borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 22 },
   controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 14 },

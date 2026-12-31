@@ -23,8 +23,19 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   };
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
-      const { kind } = response.notification.request.content.data || {};
-      if (kind === 'chat_message' || kind === 'incoming_call') router.push('/(tabs)/activities');
+      const { kind, url } = response.notification.request.content.data || {};
+      const routeByPath = {
+        '/activities': '/(tabs)/activities',
+        '/jangi': '/(tabs)/jangi',
+        '/savings': '/(tabs)/savings',
+        '/minutes': '/minutes',
+      };
+      const destination = typeof url === 'string' ? routeByPath[url] : null;
+      if (typeof destination === 'string') {
+        router.push(destination);
+      } else if (kind === 'chat_message' || kind === 'incoming_call') {
+        router.push('/(tabs)/activities');
+      }
     });
     return () => subscription.remove();
   }, [router]);

@@ -33,7 +33,7 @@ async function enableWebPushNotifications() {
   const isAppleMobile = /iphone|ipad|ipod/i.test(navigator.userAgent || '')
     || (/macintosh/i.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1);
   if (isAppleMobile && !navigator.standalone && !window.matchMedia('(display-mode: standalone)').matches) {
-    throw new Error('On iPhone or iPad, first install Jangi with Safari’s Share → Add to Home Screen, then enable call alerts from the installed app.');
+    throw new Error('On iPhone or iPad, first install Jangi with Safari’s Share → Add to Home Screen, then enable app notifications from the installed app.');
   }
 
   let permission = globalThis.Notification.permission;
@@ -94,7 +94,7 @@ export async function enableChatNotifications() {
   }
 
   const projectId = Constants.easConfig?.projectId || Constants.expoConfig?.extra?.eas?.projectId;
-  if (!projectId) throw new Error('Expo project ID is missing. Configure EAS before enabling chat notifications.');
+  if (!projectId) throw new Error('Expo project ID is missing. Configure EAS before enabling Jangi notifications.');
   const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
   const platform = Platform.OS === 'ios' ? 'ios' : 'android';
   await api('/notifications/push-token', {

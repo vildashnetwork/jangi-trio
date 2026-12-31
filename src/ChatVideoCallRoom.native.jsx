@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   AudioSession,
@@ -15,51 +15,101 @@ import { Track, VideoPresets } from 'livekit-client';
 
 let webRTCGlobalsRegistered = false;
 
-function ParticipantGrid({ colors }) {
+function ParticipantVideoTile({ participant, camera, colors, compact = false, onPress }) {
+  const content = camera ? (
+    <VideoTrack
+      trackRef={camera}
+      style={StyleSheet.absoluteFill}
+      objectFit="cover"
+      mirror={camera.participant.isLocal}
+    />
+  ) : (
+    <View style={styles.cameraOff}>
+      <Ionicons name="person-circle-outline" size={compact ? 36 : 74} color={colors.muted} />
+      <Text style={[styles.cameraOffText, { color: colors.text }]} numberOfLines={1}>
+        {participant.name || participant.identity}{participant.isLocal ? ' · You' : ''}
+      </Text>
+      <Text style={[styles.cameraOffHint, { color: colors.muted }]}>Camera off</Text>
+    </View>
+  );
+  const tile = (
+    <View style={[
+      styles.videoTile,
+      compact && styles.compactVideoTile,
+      { backgroundColor: colors.background },
+    ]}>
+      {content}
+      {camera ? (
+        <Text style={[styles.videoName, compact && styles.compactVideoName]} numberOfLines={1}>
+          {participant.name || participant.identity}{participant.isLocal ? ' · You' : ''}
+        </Text>
+      ) : null}
+      {onPress ? (
+        <View style={styles.swapBadge}>
+          <Ionicons name="swap-vertical" size={14} color="#FFFFFF" />
+        </View>
+      ) : null}
+    </View>
+  );
+  if (!onPress) return tile;
+  return (
+    <Pressable
+      style={styles.selectableVideoTile}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Show ${participant.name || participant.identity} in the main view`}
+    >
+      {tile}
+    </Pressable>
+  );
+}
+
+function ParticipantStage({ colors }) {
   const tracks = useTracks([Track.Source.Camera]);
   const participants = useParticipants();
+  const { width, height } = useWindowDimensions();
+  const [featuredIdentity, setFeaturedIdentity] = useState(null);
+  const landscape = width > height && width >= 600;
   const cameras = new Map(
     tracks.filter(isTrackReference).map((reference) => [reference.participant.identity, reference]),
   );
+  const featuredParticipant = participants.find((participant) => participant.identity === featuredIdentity)
+    || participants.find((participant) => !participant.isLocal)
+    || participants[0];
+  const sideParticipants = participants.filter((participant) => participant !== featuredParticipant);
 
   return (
-    <FlatList
-      key={participants.length > 1 ? 'two-video-columns' : 'one-video-column'}
-      data={participants}
-      style={styles.participantList}
-      keyExtractor={(participant) => participant.identity}
-      numColumns={participants.length > 1 ? 2 : 1}
-      contentContainerStyle={styles.videoGrid}
-      columnWrapperStyle={participants.length > 1 ? styles.videoRow : undefined}
-      renderItem={({ item: participant }) => {
-        const camera = cameras.get(participant.identity);
-        return (
-          <View style={[styles.videoTile, { backgroundColor: colors.background }]}>
-            {camera ? (
-              <VideoTrack trackRef={camera} style={StyleSheet.absoluteFill} objectFit="cover"
-                mirror={camera.participant.isLocal} />
-            ) : (
-              <View style={styles.cameraOff}>
-                <Ionicons name="person-circle-outline" size={54} color={colors.muted} />
-                <Text style={[styles.cameraOffText, { color: colors.text }]}>{participant.name || participant.identity}</Text>
-                <Text style={[styles.cameraOffHint, { color: colors.muted }]}>Camera off</Text>
-              </View>
-            )}
-            {camera ? (
-              <Text style={styles.videoName} numberOfLines={1}>
-                {participant.name || participant.identity}{participant.isLocal ? ' · You' : ''}
-              </Text>
-            ) : null}
+    <View style={[styles.stageLayout, landscape && styles.landscapeStage]}>
+      <View style={styles.featuredStage}>
+        {featuredParticipant ? (
+          <ParticipantVideoTile
+            participant={featuredParticipant}
+            camera={cameras.get(featuredParticipant.identity)}
+            colors={colors}
+          />
+        ) : (
+          <View style={[styles.emptyStage, { backgroundColor: colors.background }]}>
+            <ActivityIndicator color={colors.accent} />
+            <Text style={[styles.cameraOffHint, { color: colors.muted }]}>Connecting to the group call…</Text>
           </View>
-        );
-      }}
-      ListEmptyComponent={(
-        <View style={styles.connecting}>
-          <ActivityIndicator color={colors.accent} />
-          <Text style={[styles.cameraOffHint, { color: colors.muted }]}>Connecting to the group call…</Text>
+        )}
+      </View>
+      {sideParticipants.length ? (
+        <View style={[styles.sideRail, landscape && styles.landscapeSideRail]}>
+          {sideParticipants.map((participant) => (
+            <View key={participant.identity} style={[styles.sideTileWrap, landscape && styles.landscapeSideTileWrap]}>
+              <ParticipantVideoTile
+                participant={participant}
+                camera={cameras.get(participant.identity)}
+                colors={colors}
+                compact
+                onPress={() => setFeaturedIdentity(participant.identity)}
+              />
+            </View>
+          ))}
         </View>
-      )}
-    />
+      ) : null}
+    </View>
   );
 }
 
@@ -157,7 +207,7 @@ function CallRoomView({ visible, minimized, call, currentUserId, colors, manager
           </Pressable>
         </View>
         {managerError ? <Text style={[styles.connectionError, { color: colors.danger }]}>{managerError}</Text> : null}
-        <ParticipantGrid colors={colors} />
+        <ParticipantStage colors={colors} />
         <CallControls colors={colors} call={call} currentUserId={currentUserId} onLeave={onLeave} onEnd={onEnd} />
       </View>
     </Modal>
@@ -280,14 +330,23 @@ const styles = StyleSheet.create({
   headerSubtitle: { fontSize: 12 },
   closeButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
   connectionError: { paddingHorizontal: 16, paddingVertical: 8, fontSize: 12 },
-  participantList: { flex: 1 },
-  videoGrid: { flexGrow: 1, justifyContent: 'center', gap: 8, padding: 10 },
-  videoRow: { gap: 8 },
-  videoTile: { flex: 1, aspectRatio: 0.78, minHeight: 190, borderRadius: 14, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  stageLayout: { flex: 1, minHeight: 0, position: 'relative', padding: 10 },
+  landscapeStage: { flexDirection: 'row', gap: 10 },
+  featuredStage: { flex: 1, minWidth: 0, minHeight: 0 },
+  emptyStage: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, borderRadius: 18 },
+  sideRail: { position: 'absolute', top: 20, right: 20, width: 108, gap: 8 },
+  landscapeSideRail: { position: 'relative', top: 0, right: 0, width: 140, justifyContent: 'center' },
+  sideTileWrap: { width: '100%', height: 140 },
+  landscapeSideTileWrap: { height: 180 },
+  selectableVideoTile: { flex: 1, minHeight: 0 },
+  videoTile: { flex: 1, minHeight: 0, position: 'relative', borderRadius: 18, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
+  compactVideoTile: { borderWidth: 2, borderRadius: 14 },
+  swapBadge: { position: 'absolute', top: 7, right: 7, width: 25, height: 25, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.64)' },
   cameraOff: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 4, padding: 12 },
   cameraOffText: { maxWidth: '90%', fontSize: 14, fontWeight: '700', textAlign: 'center' },
   cameraOffHint: { fontSize: 12, textAlign: 'center' },
   videoName: { position: 'absolute', left: 8, bottom: 8, maxWidth: '90%', overflow: 'hidden', borderRadius: 99, backgroundColor: 'rgba(0,0,0,0.6)', color: '#FFFFFF', paddingHorizontal: 9, paddingVertical: 5, fontSize: 11, fontWeight: '700' },
+  compactVideoName: { left: 4, bottom: 4, fontSize: 9, paddingHorizontal: 6, paddingVertical: 3 },
   connecting: { flex: 1, minHeight: 180, alignItems: 'center', justifyContent: 'center', gap: 12 },
   controlsPanel: { gap: 10, borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 22 },
   controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 14 },
