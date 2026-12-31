@@ -1,3 +1,3 @@
 export const appConfig = Object.freeze({
-  apiBaseUrl: 'https://jangi-trio.onrender.com/api',
+  apiBaseUrl: 'https://auth.trio.vildashnetwork.com/api',
 });
