@@ -346,7 +346,6 @@ export default function Onboarding() {
           </Text>
         </Animated.View>
       </ScrollView>
-      </KeyboardAvoidingView>
 
       <Animated.View pointerEvents="none" style={[styles.bar, { top: 0 }, bar(-1)]} />
       <Animated.View pointerEvents="none" style={[styles.bar, { bottom: 0 }, bar(1)]} />
