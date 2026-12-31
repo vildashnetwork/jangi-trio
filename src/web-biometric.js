@@ -153,4 +153,5 @@ export async function authenticateWebBiometric() {
   if (!equalBytes(authenticatorData.subarray(0, 32), expectedRpIdHash)) {
     throw new Error('The passkey response is for a different website.');
   }
+  return true;
 }
