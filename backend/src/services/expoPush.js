@@ -2,7 +2,9 @@ import cron from 'node-cron';
 import ExpoPushReceipt from '../models/ExpoPushReceipt.js';
 import Notification from '../models/Notification.js';
 import PushDevice from '../models/PushDevice.js';
+import WebPushSubscription from '../models/WebPushSubscription.js';
 import User from '../models/User.js';
+import { sendWebPushNotification } from './webPush.js';
 
 const SEND_URL = 'https://exp.host/--/api/v2/push/send';
 const RECEIPT_URL = 'https://exp.host/--/api/v2/push/getReceipts';
@@ -159,11 +161,17 @@ export async function notifyChatCallMembers({
 }) {
   const users = dependencies.users || User;
   const pushDevices = dependencies.pushDevices || PushDevice;
+  const webPushSubscriptions = dependencies.webPushSubscriptions || WebPushSubscription;
   const receipts = dependencies.receipts || ExpoPushReceipt;
   const fetchImpl = dependencies.fetchImpl || fetch;
   const sendPushBatch = dependencies.sendExpoPushBatch
     || ((messages) => sendExpoPushBatch(messages, { env, fetchImpl }));
-  const excludedIds = [...new Set([String(caller.id), ...suppressedUserIds])];
+  const sendWebPush = dependencies.sendWebPushNotification
+    || ((subscription, payload) => sendWebPushNotification(subscription, payload, {
+      env,
+      webPushClient: dependencies.webPushClient,
+    }));
+  const excludedIds = [String(caller.id)];
   const recipients = await users.find({
     status: 'approved',
     _id: { $nin: excludedIds },
@@ -171,8 +179,14 @@ export async function notifyChatCallMembers({
   if (!recipients.length) return;
 
   const recipientIds = recipients.map((recipient) => recipient._id);
-  const devices = await pushDevices.find({ user: { $in: recipientIds } }).select('user token').lean();
-  if (!devices.length) return;
+  const suppressedIds = new Set(suppressedUserIds.map(String));
+  const nativeRecipientIds = recipientIds.filter((id) => !suppressedIds.has(String(id)));
+  const devices = nativeRecipientIds.length
+    ? await pushDevices.find({ user: { $in: nativeRecipientIds } }).select('user token').lean()
+    : [];
+  const webSubscriptions = env?.WEB_PUSH_VAPID_PUBLIC_KEY && env?.WEB_PUSH_VAPID_PRIVATE_KEY
+    ? await webPushSubscriptions.find({ user: { $in: recipientIds } }).lean()
+    : [];
 
   const pendingReceipts = [];
   for (let offset = 0; offset < devices.length; offset += MAX_BATCH_SIZE) {
@@ -186,9 +200,16 @@ export async function notifyChatCallMembers({
       channelId: 'chat-messages',
       priority: 'high',
     }));
-    const tickets = await sendPushBatch(messages);
+    let tickets;
+    try {
+      tickets = await sendPushBatch(messages);
+    } catch (error) {
+      console.error('Unable to send Expo group call notifications:', error);
+      continue;
+    }
     if (!Array.isArray(tickets) || tickets.length !== batch.length) {
-      throw new Error('Expo Push Service returned an unexpected call notification response');
+      console.error('Expo Push Service returned an unexpected call notification response');
+      continue;
     }
     for (let index = 0; index < batch.length; index += 1) {
       const ticket = tickets[index];
@@ -210,6 +231,24 @@ export async function notifyChatCallMembers({
       console.error('Unable to store Expo call notification receipts for later delivery checks:', error);
     }
   }
+
+  await Promise.all(webSubscriptions.map(async (subscription) => {
+    try {
+      await sendWebPush(subscription, {
+        kind: 'incoming_call',
+        title: 'Incoming Jangi group call',
+        body: `${caller.name} is calling the Jangi group.`,
+        callerName: caller.name,
+        roomName: call.roomName,
+      });
+    } catch (error) {
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        await webPushSubscriptions.deleteOne({ endpoint: subscription.endpoint, user: subscription.user });
+        return;
+      }
+      console.error('Unable to send a browser group call notification:', error);
+    }
+  }));
 }
 
 export async function processExpoPushReceipts({

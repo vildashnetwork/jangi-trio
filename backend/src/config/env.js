@@ -29,6 +29,9 @@ const schema = z.object({
     (value) => typeof value === 'string' && !value.trim() ? undefined : value,
     z.string().trim().min(1).optional(),
   ),
+  WEB_PUSH_VAPID_PUBLIC_KEY: optionalConfigString(z.string().trim().min(80)),
+  WEB_PUSH_VAPID_PRIVATE_KEY: optionalConfigString(z.string().trim().min(40)),
+  WEB_PUSH_SUBJECT: z.string().trim().min(1).default('mailto:wicikimedia@gmail.com'),
   LIVEKIT_URL: optionalConfigString(z.string().url().refine(
     (value) => /^wss?:\/\//i.test(value),
     'LIVEKIT_URL must use ws:// or wss://.',
@@ -43,6 +46,14 @@ const schema = z.object({
       code: 'custom',
       path: ['LIVEKIT_URL'],
       message: 'LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET must be configured together.',
+    });
+  }
+  const webPushSettings = [config.WEB_PUSH_VAPID_PUBLIC_KEY, config.WEB_PUSH_VAPID_PRIVATE_KEY];
+  if (webPushSettings.some(Boolean) && !webPushSettings.every(Boolean)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['WEB_PUSH_VAPID_PUBLIC_KEY'],
+      message: 'WEB_PUSH_VAPID_PUBLIC_KEY and WEB_PUSH_VAPID_PRIVATE_KEY must be configured together.',
     });
   }
 });

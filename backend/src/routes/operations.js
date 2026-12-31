@@ -4,21 +4,40 @@ import Meeting from '../models/Meeting.js';
 import Announcement from '../models/Announcement.js';
 import Notification from '../models/Notification.js';
 import PushDevice from '../models/PushDevice.js';
+import WebPushSubscription from '../models/WebPushSubscription.js';
 import AuditLog from '../models/AuditLog.js';
 import { requireAuth, requirePermission } from '../middleware/auth.js';
 import { AppError } from '../middleware/errors.js';
 import { sendExpoPushBatch as dispatchExpoPushBatch } from '../services/expoPush.js';
+import { isWebPushConfigured, sendWebPushNotification as dispatchWebPushNotification } from '../services/webPush.js';
 
 const pushTokenSchema = z.object({
   token: z.string().regex(/^(Expo|Exponent)PushToken\[[A-Za-z0-9_.-]+\]$/, 'Invalid Expo push token'),
   platform: z.enum(['android', 'ios']),
 }).strict();
+const webPushSubscriptionSchema = z.object({
+  endpoint: z.string().url().refine((value) => new URL(value).protocol === 'https:', 'Push endpoint must use HTTPS'),
+  expirationTime: z.number().nullable().optional(),
+  keys: z.object({
+    p256dh: z.string().min(20).max(200),
+    auth: z.string().min(16).max(200),
+  }).strict(),
+}).strict();
+const webPushEndpointSchema = z.object({
+  endpoint: z.string().url().refine((value) => new URL(value).protocol === 'https:', 'Push endpoint must use HTTPS'),
+}).strict();
 
 export function createOperationsRouter(env, dependencies = {}) {
   const router = Router();
   const pushDevices = dependencies.pushDevices || PushDevice;
+  const webPushSubscriptions = dependencies.webPushSubscriptions || WebPushSubscription;
   const sendPushBatch = dependencies.sendExpoPushBatch
     || ((messages) => dispatchExpoPushBatch(messages, { env, fetchImpl: dependencies.pushFetch || fetch }));
+  const sendWebPushNotification = dependencies.sendWebPushNotification
+    || ((subscription, payload) => dispatchWebPushNotification(subscription, payload, {
+      env,
+      webPushClient: dependencies.webPushClient,
+    }));
   const loadUser = dependencies.loadOperationsUser
     || ((id) => import('../models/User.js').then(({ default: User }) => User.findById(id)));
   const auth = requireAuth(env.JWT_ACCESS_SECRET, loadUser);
@@ -94,6 +113,58 @@ export function createOperationsRouter(env, dependencies = {}) {
       }
     }
     res.json({ accepted: tickets.length - failures.length, failures });
+  });
+  router.get('/notifications/web-push-key', async (_req, res) => {
+    if (!isWebPushConfigured(env)) {
+      throw new AppError(503, 'Persistent browser notifications are not configured on this server. Configure the Web Push VAPID keys and try again.');
+    }
+    res.json({ publicKey: env.WEB_PUSH_VAPID_PUBLIC_KEY });
+  });
+  router.put('/notifications/web-push-subscription', async (req, res) => {
+    if (!isWebPushConfigured(env)) {
+      throw new AppError(503, 'Persistent browser notifications are not configured on this server.');
+    }
+    const parsed = webPushSubscriptionSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    await webPushSubscriptions.findOneAndUpdate(
+      { endpoint: parsed.data.endpoint },
+      { $set: { user: req.user._id, expirationTime: parsed.data.expirationTime ?? null, keys: parsed.data.keys } },
+      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
+    );
+    res.json({ registered: true });
+  });
+  router.delete('/notifications/web-push-subscription', async (req, res) => {
+    const parsed = webPushEndpointSchema.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, parsed.error.issues[0].message);
+    await webPushSubscriptions.deleteOne({ endpoint: parsed.data.endpoint, user: req.user._id });
+    res.status(204).end();
+  });
+  router.post('/notifications/web-push-test', async (req, res) => {
+    if (!isWebPushConfigured(env)) {
+      throw new AppError(503, 'Persistent browser notifications are not configured on this server.');
+    }
+    const subscriptions = await webPushSubscriptions.find({ user: req.user._id }).lean();
+    if (!subscriptions.length) {
+      throw new AppError(409, 'Enable call notifications on this browser before sending a test.');
+    }
+    const failures = [];
+    let accepted = 0;
+    for (const subscription of subscriptions) {
+      try {
+        await sendWebPushNotification(subscription, {
+          kind: 'push_test',
+          title: 'Jangi notifications are working',
+          body: 'This phone can receive persistent call alerts.',
+        });
+        accepted += 1;
+      } catch (error) {
+        if (error.statusCode === 404 || error.statusCode === 410) {
+          await webPushSubscriptions.deleteOne({ endpoint: subscription.endpoint, user: req.user._id });
+        }
+        failures.push(error.message || 'The browser push service rejected the notification.');
+      }
+    }
+    res.json({ accepted, failures });
   });
   router.post('/notifications/:id/read', async (req, res) => {
     const notification = await Notification.findOneAndUpdate({ _id: req.params.id, recipient: req.user._id }, { readAt: new Date() }, { new: true });
