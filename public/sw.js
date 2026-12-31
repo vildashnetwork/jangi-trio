@@ -20,11 +20,6 @@ self.addEventListener('push', (event) => {
   }
 
   event.waitUntil((async () => {
-    if (payload.kind === 'incoming_call') {
-      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      if (clients.some((client) => client.visibilityState === 'visible' && client.focused)) return;
-    }
-
     const isCall = payload.kind === 'incoming_call';
     await self.registration.showNotification(payload.title || 'Jangi Management', {
       body: payload.body || 'You have a new Jangi notification.',
