@@ -5,7 +5,7 @@ import * as Notifications from 'expo-notifications';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Ionicons } from '@expo/vector-icons';
 import AppHeader from '../src/app-header';
-import { api, clearSession, getSession, getStoredItem, setStoredItem } from '../src/api';
+import { clearSession, getSession, getStoredItem, setStoredItem } from '../src/api';
 import { authenticateWebBiometric, disableWebBiometric } from '../src/web-biometric';
 import { ThemeProvider, useAppTheme } from '../src/theme';
 import { CelebrationProvider } from '../src/celebration';
@@ -16,54 +16,11 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   const segments = useSegments();
   const router = useRouter();
   const { colors } = useAppTheme();
-  const routeKey = segments.join('/') || 'index';
-  const routeName = routeKey.split('/').pop();
-  const [checkedRoute, setCheckedRoute] = useState(null);
   const currentRoute = segments[segments.length - 1];
   const showHeader = segments.includes('(tabs)') || currentRoute === 'jangi-admin' || currentRoute === 'jangi-draw' || currentRoute === 'gallery' || currentRoute === 'minutes';
   const signOut = async () => {
     if (await onSignOut()) router.replace('/');
   };
-  useEffect(() => {
-    let active = true;
-    const isAuthRoute = ['email-auth', 'password-reset'].includes(routeName)
-      || routeKey === 'auth/callback';
-    const isPublicRoute = ['index', 'email-auth', 'password-reset'].includes(routeName)
-      || routeKey === 'auth/callback';
-    getSession().then(async (session) => {
-      if (!active) return;
-      const hasSession = Boolean(session.accessToken);
-      let destination;
-
-      if (routeName === 'register' && !session.registrationToken) {
-        destination = hasSession ? '/home' : '/';
-      } else if (!hasSession && !isPublicRoute && routeName !== 'register') {
-        destination = '/';
-      } else if (
-        hasSession
-        && session.user?.status === 'pending'
-        && !['pending', 'register'].includes(routeName)
-        && !isAuthRoute
-      ) {
-        destination = '/pending';
-      } else if (hasSession && session.user?.status !== 'pending' && routeName === 'index') {
-        await api('/auth/me');
-        if (!active) return;
-        destination = '/home';
-      } else if (hasSession && session.user?.status !== 'pending' && routeName === 'pending') {
-        destination = '/home';
-      }
-
-      setCheckedRoute(routeKey);
-      if (destination) router.replace(destination);
-    }).catch((error) => {
-      if (!active) return;
-      console.error('Unable to verify the current route session:', error);
-      setCheckedRoute(routeKey);
-      if (!isPublicRoute) router.replace('/');
-    });
-    return () => { active = false; };
-  }, [routeKey, routeName, router]);
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       const { kind, url } = response.notification.request.content.data || {};
@@ -118,8 +75,6 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
       </>
     );
   }
-
-  if (checkedRoute !== routeKey) return null;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
