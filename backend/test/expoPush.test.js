@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../src/app.js';
-import { notifyChatMembers, sendExpoPushBatch } from '../src/services/expoPush.js';
+import { notifyChatCallMembers, notifyChatMembers, sendExpoPushBatch } from '../src/services/expoPush.js';
 import { loadEnv } from '../src/config/env.js';
 
 const secret = 'p'.repeat(32);
@@ -98,6 +98,63 @@ test('Expo push chat fanout excludes active members, stores inbox items, and tra
   assert.deepEqual(inboxItems[0].data, { kind: 'chat_message', messageId: 'message-1' });
   assert.deepEqual(updatedNotifications._id.$in, ['notification-0']);
   assert.deepEqual(receiptItems, [{ ticketId: 'ticket-1', token: 'ExpoPushToken[recipient]', user: 'recipient-1' }]);
+});
+
+test('Expo call push fanout skips active app users and sends a high-priority incoming-call alert', async () => {
+  let userQuery;
+  let pushMessages;
+  let receiptItems;
+  const dependencies = {
+    users: {
+      find(query) {
+        userQuery = query;
+        return {
+          select() { return this; },
+          async lean() { return [{ _id: 'recipient-1' }]; },
+        };
+      },
+    },
+    pushDevices: {
+      find() {
+        return {
+          select() { return this; },
+          async lean() { return [{ user: 'recipient-1', token: 'ExpoPushToken[recipient]' }]; },
+        };
+      },
+      async deleteOne() {},
+    },
+    receipts: {
+      async insertMany(items) { receiptItems = items; },
+    },
+    sendExpoPushBatch: async (messages) => {
+      pushMessages = messages;
+      return [{ status: 'ok', id: 'call-ticket-1' }];
+    },
+  };
+
+  await notifyChatCallMembers({
+    caller: { id: 'caller-1', name: 'Ada' },
+    call: { roomName: 'jangi-room-1' },
+    suppressedUserIds: ['active-1'],
+    env: {},
+    dependencies,
+  });
+
+  assert.deepEqual(userQuery._id.$nin.sort(), ['active-1', 'caller-1']);
+  assert.deepEqual(pushMessages, [{
+    to: 'ExpoPushToken[recipient]',
+    sound: 'default',
+    title: 'Incoming Jangi group call',
+    body: 'Ada is calling the Jangi group.',
+    data: { kind: 'incoming_call', roomName: 'jangi-room-1' },
+    channelId: 'chat-messages',
+    priority: 'high',
+  }]);
+  assert.deepEqual(receiptItems, [{
+    ticketId: 'call-ticket-1',
+    token: 'ExpoPushToken[recipient]',
+    user: 'recipient-1',
+  }]);
 });
 
 test('permanent Expo API errors are not retried', async () => {

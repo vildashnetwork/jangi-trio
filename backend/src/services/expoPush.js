@@ -150,6 +150,68 @@ export async function notifyChatMembers({
   }
 }
 
+export async function notifyChatCallMembers({
+  call,
+  caller,
+  suppressedUserIds = [],
+  env,
+  dependencies = {},
+}) {
+  const users = dependencies.users || User;
+  const pushDevices = dependencies.pushDevices || PushDevice;
+  const receipts = dependencies.receipts || ExpoPushReceipt;
+  const fetchImpl = dependencies.fetchImpl || fetch;
+  const sendPushBatch = dependencies.sendExpoPushBatch
+    || ((messages) => sendExpoPushBatch(messages, { env, fetchImpl }));
+  const excludedIds = [...new Set([String(caller.id), ...suppressedUserIds])];
+  const recipients = await users.find({
+    status: 'approved',
+    _id: { $nin: excludedIds },
+  }).select('_id').lean();
+  if (!recipients.length) return;
+
+  const recipientIds = recipients.map((recipient) => recipient._id);
+  const devices = await pushDevices.find({ user: { $in: recipientIds } }).select('user token').lean();
+  if (!devices.length) return;
+
+  const pendingReceipts = [];
+  for (let offset = 0; offset < devices.length; offset += MAX_BATCH_SIZE) {
+    const batch = devices.slice(offset, offset + MAX_BATCH_SIZE);
+    const messages = batch.map((device) => ({
+      to: device.token,
+      sound: 'default',
+      title: 'Incoming Jangi group call',
+      body: `${caller.name} is calling the Jangi group.`,
+      data: { kind: 'incoming_call', roomName: call.roomName },
+      channelId: 'chat-messages',
+      priority: 'high',
+    }));
+    const tickets = await sendPushBatch(messages);
+    if (!Array.isArray(tickets) || tickets.length !== batch.length) {
+      throw new Error('Expo Push Service returned an unexpected call notification response');
+    }
+    for (let index = 0; index < batch.length; index += 1) {
+      const ticket = tickets[index];
+      const device = batch[index];
+      if (ticket.status === 'ok') {
+        pendingReceipts.push({ ticketId: ticket.id, token: device.token, user: device.user });
+      } else if (ticket.details?.error === 'DeviceNotRegistered') {
+        await pushDevices.deleteOne({ token: device.token, user: device.user });
+      } else {
+        console.error('Expo rejected a group call notification:', ticket.message || ticket.details?.error || 'Unknown push error');
+      }
+    }
+  }
+
+  if (pendingReceipts.length) {
+    try {
+      await receipts.insertMany(pendingReceipts, { ordered: false });
+    } catch (error) {
+      console.error('Unable to store Expo call notification receipts for later delivery checks:', error);
+    }
+  }
+}
+
 export async function processExpoPushReceipts({
   now = new Date(),
   env,

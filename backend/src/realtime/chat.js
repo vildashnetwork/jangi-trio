@@ -10,7 +10,7 @@ import {
   chatReactionSchema,
   chatVoteSchema,
 } from '../schemas/chat.js';
-import { notifyChatMembers as sendChatPush } from '../services/expoPush.js';
+import { notifyChatCallMembers as sendCallPush, notifyChatMembers as sendChatPush } from '../services/expoPush.js';
 import { createEmailNotifier } from '../services/emailNotifications.js';
 import { isChatAdmin } from '../services/chatAccess.js';
 
@@ -28,6 +28,7 @@ export function attachChatRealtime(io, env, dependencies = {}) {
   const notifyChat = dependencies.notifyChat || ((message, sender, suppressedUserIds) => (
     sendChatPush({ message, sender, suppressedUserIds, env })
   ));
+  const notifyCall = dependencies.notifyCall || ((notification) => sendCallPush({ ...notification, env }));
   const notifyEmail = dependencies.notifyMemberEmail || createEmailNotifier(env, {
     users: dependencies.emailUsers || User,
     fetchImpl: dependencies.emailFetch,
@@ -41,6 +42,7 @@ export function attachChatRealtime(io, env, dependencies = {}) {
   });
   const onlineMembers = new Map();
   const activeChatSockets = new Map();
+  const activeCallSockets = new Map();
 
   namespace.use(async (socket, next) => {
     let payload;
@@ -106,6 +108,24 @@ export function attachChatRealtime(io, env, dependencies = {}) {
       }
     });
 
+    socket.on('chat:call:activity', (value, acknowledge) => {
+      if (typeof value?.active !== 'boolean') {
+        if (typeof acknowledge === 'function') acknowledge({ ok: false, error: 'Invalid call activity state.' });
+        return;
+      }
+      let activeSockets = activeCallSockets.get(user.id);
+      if (!activeSockets && value.active) {
+        activeSockets = new Set();
+        activeCallSockets.set(user.id, activeSockets);
+      }
+      if (value.active) activeSockets?.add(socket.id);
+      else {
+        activeSockets?.delete(socket.id);
+        if (activeSockets?.size === 0) activeCallSockets.delete(user.id);
+      }
+      if (typeof acknowledge === 'function') acknowledge({ ok: true });
+    });
+
     socket.on('chat:typing', (value) => {
       if (typeof value?.typing !== 'boolean') return;
       socket.data.isChatTyping = value.typing;
@@ -140,6 +160,11 @@ export function attachChatRealtime(io, env, dependencies = {}) {
           title: 'A Jangi group video call has started',
           message: `${user.name} started a group video call. Open Jangi Management to join.`,
         }).catch((error) => console.error('Unable to email members about a group call:', error));
+        notifyCall({
+          caller: user,
+          call,
+          suppressedUserIds: [...activeCallSockets.keys()],
+        }).catch((error) => console.error('Unable to queue incoming group call push notifications:', error));
       } catch (error) {
         acknowledgeCall(ack, { ok: false, error: error.message || 'Unable to start a group call.' });
       }
@@ -405,6 +430,9 @@ export function attachChatRealtime(io, env, dependencies = {}) {
       const activeSockets = activeChatSockets.get(user.id);
       activeSockets?.delete(socket.id);
       if (activeSockets?.size === 0) activeChatSockets.delete(user.id);
+      const callSockets = activeCallSockets.get(user.id);
+      callSockets?.delete(socket.id);
+      if (callSockets?.size === 0) activeCallSockets.delete(user.id);
       namespace.to(ROOM).emit('chat:presence', [...onlineMembers.values()].map(({ member }) => member));
     });
   });

@@ -534,6 +534,7 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
   const io = new SocketServer(httpServer);
   const chatCallSessions = createChatCallSessions();
   const emailNotifications = [];
+  const callNotifications = [];
   attachChatRealtime(io, {
     ...env,
     LIVEKIT_URL: 'wss://livekit.example.com',
@@ -543,6 +544,7 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     loadChatUser: async (id) => users.get(id),
     updateChatLastSeen: async () => {},
     notifyChat: async () => {},
+    notifyCall: async (notification) => { callNotifications.push(notification); },
     notifyMemberEmail: async (notification) => { emailNotifications.push(notification); },
     chatMessages: fakeChatMessages,
     chatCallSessions,
@@ -597,6 +599,8 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
       ['bbbbbbbbbbbbbbbbbbbbbbbb'],
     ]);
 
+    const beaCallActivity = new Promise((resolve) => bea.emit('chat:call:activity', { active: true }, resolve));
+    assert.deepEqual(await beaCallActivity, { ok: true });
     const callStartedForBea = eventOnce(bea, 'chat:call:state');
     const startCallResponse = new Promise((resolve) => ada.emit('chat:call:start', {}, resolve));
     const [activeCall, startAck] = await Promise.all([callStartedForBea, startCallResponse]);
@@ -605,6 +609,10 @@ test('Socket.IO chat requires approved access tokens and broadcasts messages and
     assert.equal(activeCall.participants.length, 1);
     assert.equal(emailNotifications[2].subject, 'Ada started a Jangi video call');
     assert.deepEqual(emailNotifications[2].excludeIds, ['aaaaaaaaaaaaaaaaaaaaaaaa']);
+    const callPush = callNotifications[0];
+    assert.equal(callPush.caller.id, 'aaaaaaaaaaaaaaaaaaaaaaaa');
+    assert.deepEqual(callPush.suppressedUserIds, ['bbbbbbbbbbbbbbbbbbbbbbbb']);
+    assert.equal(callPush.call.roomName, activeCall.roomName);
     const callJoinedForAda = eventOnce(ada, 'chat:call:state');
     const callJoinedForBea = eventOnce(bea, 'chat:call:state');
     const joinCallResponse = new Promise((resolve) => bea.emit('chat:call:join', { roomName: activeCall.roomName }, resolve));
