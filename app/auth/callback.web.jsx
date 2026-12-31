@@ -26,10 +26,6 @@ export default function GoogleAuthCallback() {
       try {
         const expectedState = window.sessionStorage.getItem('googleOAuthState');
         window.sessionStorage.removeItem('googleOAuthState');
-        if (!state || !expectedState || expectedState !== state) {
-          throw new Error('Google sign-in state did not match. Please try again.');
-        }
-
         if (authError) {
           const emailRequired = authError === 'email_signin_required';
           setContinueWithEmail(emailRequired);
@@ -38,6 +34,10 @@ export default function GoogleAuthCallback() {
             : `Google sign-in failed: ${authError}`);
           setLoading(false);
           return;
+        }
+
+        if (!state || !expectedState || expectedState !== state) {
+          throw new Error('Google sign-in state did not match. Please try again.');
         }
 
         if (!code) throw new Error('Google did not return a login code.');
