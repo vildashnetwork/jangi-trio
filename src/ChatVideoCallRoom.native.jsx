@@ -121,12 +121,69 @@ function CallControls({ colors, call, currentUserId, onLeave, onEnd }) {
   );
 }
 
-export default function ChatVideoCallRoom({ visible, serverUrl, token, call, currentUserId, colors, onLeave, onEnd }) {
+function MiniCallBar({ call, hidden, onRestore, onLeave }) {
+  if (hidden) return null;
+  return (
+    <View style={styles.miniCall}>
+      <Pressable onPress={onRestore} style={styles.miniCallMain} accessibilityRole="button" accessibilityLabel="Restore group call">
+        <Ionicons name="videocam" size={19} color="#FFFFFF" />
+        <View style={styles.miniCallCopy}>
+          <Text style={styles.miniCallTitle}>Jangi group call</Text>
+          <Text style={styles.miniCallSubtitle}>{call.participants.length} of 3 participants</Text>
+        </View>
+        <Ionicons name="chevron-up" size={20} color="#FFFFFF" />
+      </Pressable>
+      <Pressable onPress={onLeave} style={styles.miniLeave} accessibilityRole="button" accessibilityLabel="Leave group call">
+        <Ionicons name="call" size={18} color="#FFFFFF" />
+      </Pressable>
+    </View>
+  );
+}
+
+function CallRoomView({ visible, minimized, call, currentUserId, colors, managerError, onMinimize, onLeave, onEnd }) {
+  return (
+    <Modal visible={visible && !minimized} animationType="slide" onRequestClose={onLeave}>
+      <View style={[styles.screen, { backgroundColor: colors.background }]}>
+        <View style={[styles.header, { backgroundColor: colors.header }]}>
+          <View style={styles.headerCopy}>
+            <Text style={styles.headerTitle}>Jangi group call</Text>
+            <Text style={styles.headerSubtitle}>{call.participants.length} of 3 participants</Text>
+          </View>
+          <Pressable onPress={onMinimize} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Minimize group call">
+            <Ionicons name="chevron-down" size={25} color="#FFFFFF" />
+          </Pressable>
+          <Pressable onPress={onLeave} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Leave group call">
+            <Ionicons name="close" size={24} color="#FFFFFF" />
+          </Pressable>
+        </View>
+        {managerError ? <Text style={[styles.connectionError, { color: colors.danger }]}>{managerError}</Text> : null}
+        <ParticipantGrid colors={colors} />
+        <CallControls colors={colors} call={call} currentUserId={currentUserId} onLeave={onLeave} onEnd={onEnd} />
+      </View>
+    </Modal>
+  );
+}
+
+export default function ChatVideoCallRoom({
+  visible,
+  minimized,
+  hidden,
+  serverUrl,
+  token,
+  call,
+  currentUserId,
+  colors,
+  managerError,
+  onMinimize,
+  onRestore,
+  onLeave,
+  onEnd,
+}) {
   const [webRTCReady, setWebRTCReady] = useState(false);
   const [connectionError, setConnectionError] = useState('');
 
   useEffect(() => {
-    if (!visible || webRTCReady) return;
+    if (webRTCReady) return;
     try {
       if (!webRTCGlobalsRegistered) {
         registerGlobals();
@@ -136,7 +193,7 @@ export default function ChatVideoCallRoom({ visible, serverUrl, token, call, cur
     } catch (error) {
       setConnectionError(error.message || 'Install the native development build to use video calls.');
     }
-  }, [visible, webRTCReady]);
+  }, [webRTCReady]);
 
   useEffect(() => {
     if (!webRTCReady) return undefined;
@@ -152,47 +209,70 @@ export default function ChatVideoCallRoom({ visible, serverUrl, token, call, cur
     };
   }, [webRTCReady]);
 
+  if (!webRTCReady) {
+    return (
+      <>
+        <Modal visible={visible && !minimized} animationType="slide" onRequestClose={onLeave}>
+          <View style={[styles.screen, { backgroundColor: colors.background }]}>
+            <View style={[styles.header, { backgroundColor: colors.header }]}>
+              <View style={styles.headerCopy}>
+                <Text style={styles.headerTitle}>Jangi group call</Text>
+                <Text style={styles.headerSubtitle}>{call.participants.length} of 3 participants</Text>
+              </View>
+              <Pressable onPress={onMinimize} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Minimize group call">
+                <Ionicons name="chevron-down" size={25} color="#FFFFFF" />
+              </Pressable>
+              <Pressable onPress={onLeave} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Leave group call">
+                <Ionicons name="close" size={24} color="#FFFFFF" />
+              </Pressable>
+            </View>
+            {connectionError || managerError
+              ? <Text style={[styles.connectionError, { color: colors.danger }]}>{managerError || connectionError}</Text>
+              : <ActivityIndicator color={colors.accent} />}
+          </View>
+        </Modal>
+        {minimized ? <MiniCallBar call={call} hidden={hidden} onRestore={onRestore} onLeave={onLeave} /> : null}
+      </>
+    );
+  }
+
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onLeave}>
-      <View style={[styles.screen, { backgroundColor: colors.background }]}>
-        <View style={[styles.header, { backgroundColor: colors.header }]}>
-          <View style={styles.headerCopy}>
-            <Text style={styles.headerTitle}>Jangi group call</Text>
-            <Text style={styles.headerSubtitle}>{call.participants.length} of 3 participants</Text>
-          </View>
-          <Pressable onPress={onLeave} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Leave group call">
-            <Ionicons name="close" size={24} color="#FFFFFF" />
-          </Pressable>
-        </View>
-        {connectionError ? <Text style={[styles.connectionError, { color: colors.danger }]}>{connectionError}</Text> : null}
-        {webRTCReady ? (
-          <LiveKitRoom
-            serverUrl={serverUrl}
-            token={token}
-            connect={visible}
-            audio
-            video={{ resolution: VideoPresets.h720.resolution }}
-            options={{
-              adaptiveStream: { pixelDensity: 'screen' },
-              dynacast: true,
-            }}
-            onError={(error) => setConnectionError(error.message || 'Unable to connect to the call server.')}
-            onMediaDeviceFailure={() => setConnectionError('Camera or microphone permission was denied. Check app permissions and try again.')}
-          >
-            <ParticipantGrid colors={colors} />
-            <CallControls colors={colors} call={call} currentUserId={currentUserId} onLeave={onLeave} onEnd={onEnd} />
-          </LiveKitRoom>
-        ) : (
-          <View style={styles.connecting}>
-            {connectionError ? <Text style={[styles.controlError, { color: colors.danger }]}>{connectionError}</Text> : <ActivityIndicator color={colors.accent} />}
-          </View>
-        )}
-      </View>
-    </Modal>
+    <LiveKitRoom
+      serverUrl={serverUrl}
+      token={token}
+      connect
+      audio
+      video={{ resolution: VideoPresets.h720.resolution }}
+      options={{
+        adaptiveStream: { pixelDensity: 'screen' },
+        dynacast: true,
+      }}
+      onError={(error) => setConnectionError(error.message || 'Unable to connect to the call server.')}
+      onMediaDeviceFailure={() => setConnectionError('Camera or microphone permission was denied. Check app permissions and try again.')}
+    >
+      <CallRoomView
+        visible={visible}
+        minimized={minimized}
+        call={call}
+        currentUserId={currentUserId}
+        colors={colors}
+        managerError={connectionError || managerError}
+        onMinimize={onMinimize}
+        onLeave={onLeave}
+        onEnd={onEnd}
+      />
+      {minimized ? <MiniCallBar call={call} hidden={hidden} onRestore={onRestore} onLeave={onLeave} /> : null}
+    </LiveKitRoom>
   );
 }
 
 const styles = StyleSheet.create({
+  miniCall: { position: 'absolute', zIndex: 1000, elevation: 24, right: 14, bottom: 86, width: 290, minHeight: 62, flexDirection: 'row', alignItems: 'center', borderRadius: 17, backgroundColor: '#075E54', padding: 7, shadowColor: '#000000', shadowOpacity: 0.24, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
+  miniCallMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 8, paddingVertical: 6 },
+  miniCallCopy: { flex: 1, minWidth: 0 },
+  miniCallTitle: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  miniCallSubtitle: { color: '#D7F4EC', fontSize: 10, marginTop: 2 },
+  miniLeave: { width: 43, height: 43, alignItems: 'center', justifyContent: 'center', borderRadius: 23, backgroundColor: '#D73A49' },
   screen: { flex: 1 },
   header: { minHeight: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 16, paddingBottom: 10 },
   headerCopy: { flex: 1, gap: 3 },

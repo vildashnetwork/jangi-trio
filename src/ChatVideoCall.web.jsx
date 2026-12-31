@@ -49,11 +49,9 @@ function AudioFeed({ track, onPlaybackError }) {
   });
 }
 
-function ParticipantTile({ participant, colors, onPlaybackError }) {
+function ParticipantTile({ participant, colors }) {
   const camera = participant.getTrackPublication(Track.Source.Camera);
-  const microphone = participant.getTrackPublication(Track.Source.Microphone);
   const cameraTrack = camera?.isMuted ? null : camera?.track;
-  const microphoneTrack = microphone?.isMuted ? null : microphone?.track;
   const name = participant.name || participant.identity;
 
   return (
@@ -74,14 +72,43 @@ function ParticipantTile({ participant, colors, onPlaybackError }) {
           {name}{participant.isLocal ? ' · You' : ''}
         </Text>
       ) : null}
-      {!participant.isLocal && microphoneTrack ? (
-        <AudioFeed track={microphoneTrack} onPlaybackError={onPlaybackError} />
-      ) : null}
     </View>
   );
 }
 
-export default function ChatVideoCall({ visible, serverUrl, token, call, currentUserId, colors, onLeave, onEnd }) {
+function MiniCallBar({ call, onRestore, onLeave }) {
+  return (
+    <View style={styles.miniCall}>
+      <Pressable onPress={onRestore} style={styles.miniCallMain} accessibilityRole="button" accessibilityLabel="Restore group call">
+        <Ionicons name="videocam" size={19} color="#FFFFFF" />
+        <View style={styles.miniCallCopy}>
+          <Text style={styles.miniCallTitle}>Jangi group call</Text>
+          <Text style={styles.miniCallSubtitle}>{call?.participants?.length || 1} of 3 participants</Text>
+        </View>
+        <Ionicons name="chevron-up" size={20} color="#FFFFFF" />
+      </Pressable>
+      <Pressable onPress={onLeave} style={styles.miniLeave} accessibilityRole="button" accessibilityLabel="Leave group call">
+        <Ionicons name="call" size={18} color="#FFFFFF" />
+      </Pressable>
+    </View>
+  );
+}
+
+export default function ChatVideoCall({
+  visible,
+  minimized,
+  hidden,
+  serverUrl,
+  token,
+  call,
+  currentUserId,
+  colors,
+  managerError,
+  onMinimize,
+  onRestore,
+  onLeave,
+  onEnd,
+}) {
   const { width } = useWindowDimensions();
   const roomRef = useRef(null);
   const [participants, setParticipants] = useState([]);
@@ -94,7 +121,6 @@ export default function ChatVideoCall({ visible, serverUrl, token, call, current
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!visible) return undefined;
     let active = true;
     const room = new Room({ adaptiveStream: true, dynacast: true });
     roomRef.current = room;
@@ -156,7 +182,7 @@ export default function ChatVideoCall({ visible, serverUrl, token, call, current
         console.warn('Unable to close the web group call:', disposeError);
       });
     };
-  }, [serverUrl, token, visible]);
+  }, [serverUrl, token]);
 
   const handleAudioPlaybackError = useCallback((playbackError) => {
     if (playbackError?.name === 'NotAllowedError') setAudioBlocked(true);
@@ -216,76 +242,92 @@ export default function ChatVideoCall({ visible, serverUrl, token, call, current
       : connectionState === 'connecting'
         ? 'Connecting'
         : 'Disconnected';
+  const remoteAudioTracks = participants
+    .filter((participant) => !participant.isLocal)
+    .map((participant) => participant.getTrackPublication(Track.Source.Microphone))
+    .filter((publication) => publication && !publication.isMuted && publication.track)
+    .map((publication) => publication.track);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onLeave}>
-      <View style={[styles.screen, { backgroundColor: colors.background }]}>
-        <View style={[styles.header, { backgroundColor: colors.header }]}>
-          <View style={styles.headerCopy}>
-            <Text style={styles.headerTitle}>Jangi group call</Text>
-            <Text style={styles.headerSubtitle}>
-              {call?.participants?.length || participants.length} of 3 participants · {connectionLabel}
-            </Text>
-          </View>
-          <Pressable onPress={onLeave} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Leave group call">
-            <Ionicons name="close" size={24} color="#FFFFFF" />
-          </Pressable>
-        </View>
-
-        {error ? <Text style={[styles.error, { color: colors.danger }]} accessibilityLiveRegion="polite">{error}</Text> : null}
-        {audioBlocked ? (
-          <Pressable onPress={enableAudio} style={[styles.audioButton, { backgroundColor: colors.accent }]} accessibilityRole="button">
-            <Text style={styles.audioButtonText}>Enable call audio</Text>
-          </Pressable>
-        ) : null}
-
-        <View style={styles.participantGrid}>
-          {participants.map((participant) => (
-            <View
-              key={participant.identity}
-              style={[
-                styles.tileWrap,
-                { width: columns === 1 ? '100%' : '49%', height: columns === 1 ? 250 : 340 },
-              ]}
-            >
-              <ParticipantTile participant={participant} colors={colors} onPlaybackError={handleAudioPlaybackError} />
-            </View>
-          ))}
-          {connecting ? (
-            <View style={styles.connecting}>
-              <ActivityIndicator color={colors.accent} />
-              <Text style={[styles.statusText, { color: colors.muted }]}>Joining the group call…</Text>
-            </View>
-          ) : null}
-        </View>
-
-        <View style={[styles.controlsPanel, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <View style={styles.controls}>
-            <Pressable onPress={toggleMicrophone} disabled={mediaBusy || connecting}
-              style={[styles.controlButton, { backgroundColor: microphoneEnabled ? colors.background : colors.danger }]}
-              accessibilityRole="button" accessibilityLabel={microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}>
-              <Ionicons name={microphoneEnabled ? 'mic' : 'mic-off'} size={22} color={microphoneEnabled ? colors.text : '#FFFFFF'} />
-            </Pressable>
-            <Pressable onPress={toggleCamera} disabled={mediaBusy || connecting}
-              style={[styles.controlButton, { backgroundColor: cameraEnabled ? colors.background : colors.danger }]}
-              accessibilityRole="button" accessibilityLabel={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}>
-              <Ionicons name={cameraEnabled ? 'videocam' : 'videocam-off'} size={22} color={cameraEnabled ? colors.text : '#FFFFFF'} />
-            </Pressable>
-            <Pressable onPress={onLeave} style={[styles.leaveButton, { backgroundColor: colors.danger }]}
-              accessibilityRole="button" accessibilityLabel="Leave group call">
-              <Ionicons name="call" size={20} color="#FFFFFF" />
-              <Text style={styles.leaveText}>Leave</Text>
-            </Pressable>
-          </View>
-          {canEndCall ? (
-            <Pressable onPress={onEnd} style={[styles.endCallButton, { borderColor: colors.danger }]}
-              accessibilityRole="button" accessibilityLabel="End group call for everyone">
-              <Text style={[styles.endCallText, { color: colors.danger }]}>End call for everyone</Text>
-            </Pressable>
-          ) : null}
-        </View>
+    <>
+      <View style={styles.audioLayer} pointerEvents="none">
+        {remoteAudioTracks.map((track) => (
+          <AudioFeed key={track.sid} track={track} onPlaybackError={handleAudioPlaybackError} />
+        ))}
       </View>
-    </Modal>
+      <Modal visible={visible && !minimized} animationType="slide" onRequestClose={onLeave}>
+        <View style={[styles.screen, { backgroundColor: colors.background }]}>
+          <View style={[styles.header, { backgroundColor: colors.header }]}>
+            <View style={styles.headerCopy}>
+              <Text style={styles.headerTitle}>Jangi group call</Text>
+              <Text style={styles.headerSubtitle}>
+                {call?.participants?.length || participants.length} of 3 participants · {connectionLabel}
+              </Text>
+            </View>
+            <Pressable onPress={onMinimize} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Minimize group call">
+              <Ionicons name="chevron-down" size={25} color="#FFFFFF" />
+            </Pressable>
+            <Pressable onPress={onLeave} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Leave group call">
+              <Ionicons name="close" size={24} color="#FFFFFF" />
+            </Pressable>
+          </View>
+
+          {managerError || error ? <Text style={[styles.error, { color: colors.danger }]} accessibilityLiveRegion="polite">{managerError || error}</Text> : null}
+          {audioBlocked ? (
+            <Pressable onPress={enableAudio} style={[styles.audioButton, { backgroundColor: colors.accent }]} accessibilityRole="button">
+              <Text style={styles.audioButtonText}>Enable call audio</Text>
+            </Pressable>
+          ) : null}
+
+          <View style={styles.participantGrid}>
+            {participants.map((participant) => (
+              <View
+                key={participant.identity}
+                style={[
+                  styles.tileWrap,
+                  { width: columns === 1 ? '100%' : '49%', height: columns === 1 ? 250 : 340 },
+                ]}
+              >
+                <ParticipantTile participant={participant} colors={colors} />
+              </View>
+            ))}
+            {connecting ? (
+              <View style={styles.connecting}>
+                <ActivityIndicator color={colors.accent} />
+                <Text style={[styles.statusText, { color: colors.muted }]}>Joining the group call…</Text>
+              </View>
+            ) : null}
+          </View>
+
+          <View style={[styles.controlsPanel, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={styles.controls}>
+              <Pressable onPress={toggleMicrophone} disabled={mediaBusy || connecting}
+                style={[styles.controlButton, { backgroundColor: microphoneEnabled ? colors.background : colors.danger }]}
+                accessibilityRole="button" accessibilityLabel={microphoneEnabled ? 'Mute microphone' : 'Unmute microphone'}>
+                <Ionicons name={microphoneEnabled ? 'mic' : 'mic-off'} size={22} color={microphoneEnabled ? colors.text : '#FFFFFF'} />
+              </Pressable>
+              <Pressable onPress={toggleCamera} disabled={mediaBusy || connecting}
+                style={[styles.controlButton, { backgroundColor: cameraEnabled ? colors.background : colors.danger }]}
+                accessibilityRole="button" accessibilityLabel={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}>
+                <Ionicons name={cameraEnabled ? 'videocam' : 'videocam-off'} size={22} color={cameraEnabled ? colors.text : '#FFFFFF'} />
+              </Pressable>
+              <Pressable onPress={onLeave} style={[styles.leaveButton, { backgroundColor: colors.danger }]}
+                accessibilityRole="button" accessibilityLabel="Leave group call">
+                <Ionicons name="call" size={20} color="#FFFFFF" />
+                <Text style={styles.leaveText}>Leave</Text>
+              </Pressable>
+            </View>
+            {canEndCall ? (
+              <Pressable onPress={onEnd} style={[styles.endCallButton, { borderColor: colors.danger }]}
+                accessibilityRole="button" accessibilityLabel="End group call for everyone">
+                <Text style={[styles.endCallText, { color: colors.danger }]}>End call for everyone</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+      {minimized && !hidden ? <MiniCallBar call={call} onRestore={onRestore} onLeave={onLeave} /> : null}
+    </>
   );
 }
 
@@ -298,6 +340,30 @@ const videoElementStyle = {
 const hiddenAudioStyle = { display: 'none' };
 
 const styles = StyleSheet.create({
+  audioLayer: { position: 'absolute', top: 0, left: 0, width: 1, height: 1, overflow: 'hidden', opacity: 0 },
+  miniCall: {
+    position: 'absolute',
+    zIndex: 1000,
+    elevation: 24,
+    right: 14,
+    bottom: 18,
+    width: 290,
+    minHeight: 62,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 17,
+    backgroundColor: '#075E54',
+    padding: 7,
+    shadowColor: '#000000',
+    shadowOpacity: 0.24,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  miniCallMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 8, paddingVertical: 6 },
+  miniCallCopy: { flex: 1, minWidth: 0 },
+  miniCallTitle: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  miniCallSubtitle: { color: '#D7F4EC', fontSize: 10, marginTop: 2 },
+  miniLeave: { width: 43, height: 43, alignItems: 'center', justifyContent: 'center', borderRadius: 23, backgroundColor: '#D73A49' },
   screen: { flex: 1, minHeight: '100vh' },
   header: { minHeight: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 12, paddingBottom: 10 },
   headerCopy: { flex: 1, gap: 3 },

@@ -9,6 +9,7 @@ import { clearSession, getSession, getStoredItem, setStoredItem } from '../src/a
 import { authenticateWebBiometric, disableWebBiometric } from '../src/web-biometric';
 import { ThemeProvider, useAppTheme } from '../src/theme';
 import { CelebrationProvider } from '../src/celebration';
+import { ChatCallProvider } from '../src/chat-call-manager';
 
 function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   const segments = useSegments();
@@ -22,7 +23,7 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
       const { kind } = response.notification.request.content.data || {};
-      if (kind === 'chat_message') router.push('/(tabs)/activities');
+      if (kind === 'chat_message' || kind === 'incoming_call') router.push('/(tabs)/activities');
     });
     return () => subscription.remove();
   }, [router]);
@@ -205,7 +206,9 @@ export default function Layout() {
   return (
     <ThemeProvider>
       <CelebrationProvider>
-        <AppShell locked={locked} unlockError={unlockError} onUnlock={unlock} onSignOut={signOutFromLock} />
+        <ChatCallProvider locked={locked}>
+          <AppShell locked={locked} unlockError={unlockError} onUnlock={unlock} onSignOut={signOutFromLock} />
+        </ChatCallProvider>
       </CelebrationProvider>
     </ThemeProvider>
   );

@@ -6,10 +6,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { io } from 'socket.io-client';
 import * as ImagePicker from 'expo-image-picker';
 import { API_URL, api, getSession, getStoredItem } from '../../src/api';
-import ChatVideoCall from '../../src/ChatVideoCall';
 import { GalleryViewer } from '../../src/GalleryViewer';
 import { uploadChatMedia } from '../../src/cloudinary';
 import { disableChatNotifications, enableChatNotifications, sendChatNotificationTest } from '../../src/chatNotifications';
+import { useChatCallManager } from '../../src/chat-call-manager';
 import { useAppTheme } from '../../src/theme';
 
 const MAX_MEDIA = 5;
@@ -531,6 +531,7 @@ function ReadReceiptsModal({ message, members, currentUserId, colors, onClose })
 
 export default function Activities() {
   const { mode } = useAppTheme();
+  const { callState, liveCall, callJoining, openCall, setCallState } = useChatCallManager();
   const [chatAppearance, setChatAppearance] = useState({ preset: 'classic', backgroundImage: null });
   const [canManageChatAppearance, setCanManageChatAppearance] = useState(false);
   const [showAppearancePanel, setShowAppearancePanel] = useState(false);
@@ -580,9 +581,6 @@ export default function Activities() {
   const [actionMessage, setActionMessage] = useState(null);
   const [replyingTo, setReplyingTo] = useState(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState(null);
-  const [callState, setCallState] = useState(null);
-  const [liveCall, setLiveCall] = useState(null);
-  const [callJoining, setCallJoining] = useState(false);
   const [showPollComposer, setShowPollComposer] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
@@ -686,43 +684,11 @@ export default function Activities() {
       return;
     }
     if (liveCall) return;
-    setCallJoining(true);
     setError('');
-    let joinedRoomName = null;
     try {
-      const currentMemberId = currentUserIdRef.current;
-      const alreadyJoined = callState?.participants?.some((participant) => participant.id === currentMemberId);
-      const response = alreadyJoined
-        ? { call: callState }
-        : await runChatAction(
-          callState ? 'chat:call:join' : 'chat:call:start',
-          callState ? { roomName: callState.roomName } : {},
-        );
-      const call = response.call;
-      if (!call?.roomName) throw new Error('The group call could not be started.');
-      joinedRoomName = call.roomName;
-      setCallState(call);
-      const connection = await api('/chat/calls/token', {
-        method: 'POST',
-        body: JSON.stringify({ roomName: call.roomName }),
-      });
-      setLiveCall({ ...connection, call });
+      await openCall();
     } catch (callError) {
-      if (joinedRoomName) socketRef.current?.emit('chat:call:leave', { roomName: joinedRoomName });
       setError(callError.message || 'Unable to join the group video call.');
-    } finally {
-      setCallJoining(false);
-    }
-  };
-
-  const closeGroupCall = async (endForEveryone = false) => {
-    const call = liveCall?.call;
-    setLiveCall(null);
-    if (!call) return;
-    try {
-      await runChatAction(endForEveryone ? 'chat:call:end' : 'chat:call:leave', { roomName: call.roomName });
-    } catch (callError) {
-      setError(callError.message || 'Unable to leave the group call.');
     }
   };
 
@@ -821,9 +787,11 @@ export default function Activities() {
     setNotice('');
     try {
       const result = await sendChatNotificationTest();
-      setNotice(result.failures?.length
-        ? `Expo accepted ${result.accepted} test alert(s); ${result.failures.length} were rejected.`
-        : 'Expo accepted the test alert. Check this device’s notification settings.');
+      setNotice(Platform.OS === 'web'
+        ? 'Browser notification sent. Check your system notification settings.'
+        : result.failures?.length
+          ? `Expo accepted ${result.accepted} test alert(s); ${result.failures.length} were rejected.`
+          : 'Expo accepted the test alert. Check this device’s notification settings.');
     } catch (testError) {
       setError(testError.message || 'Unable to send a test notification.');
     } finally {
@@ -925,7 +893,6 @@ export default function Activities() {
         socket.on('chat:call:state', (call) => {
           if (!active) return;
           setCallState(call);
-          setLiveCall((current) => current && current.call.roomName === call?.roomName ? current : null);
         });
         socket.on('chat:message:new', (message) => {
           if (!active) return;
@@ -1960,18 +1927,6 @@ export default function Activities() {
         colors={colors}
         onClose={() => setReadDetailsMessageId(null)}
       />
-      {liveCall ? (
-        <ChatVideoCall
-          visible
-          serverUrl={liveCall.serverUrl}
-          token={liveCall.token}
-          call={callState?.roomName === liveCall.call.roomName ? callState : liveCall.call}
-          currentUserId={currentUserIdRef.current}
-          colors={colors}
-          onLeave={() => { void closeGroupCall(false); }}
-          onEnd={() => { void closeGroupCall(true); }}
-        />
-      ) : null}
       {viewingMessage ? <GalleryViewer post={viewingMessage} onClose={() => setViewingMessage(null)} /> : null}
     </KeyboardAvoidingView>
   );

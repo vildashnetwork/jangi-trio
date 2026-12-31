@@ -5,7 +5,16 @@ import { api, deleteStoredItem, getStoredItem, setStoredItem } from './api';
 
 export async function enableChatNotifications() {
   if (Platform.OS === 'web') {
-    throw new Error('Chat push notifications are available in the Android and iOS app.');
+    if (typeof globalThis.Notification !== 'function') {
+      throw new Error('This browser does not support system notifications.');
+    }
+    let permission = globalThis.Notification.permission;
+    if (permission === 'default') permission = await globalThis.Notification.requestPermission();
+    if (permission !== 'granted') {
+      throw new Error('Browser notification permission was not granted. Allow notifications for Jangi Management and try again.');
+    }
+    await setStoredItem('chatPushToken', 'web-browser');
+    return 'web-browser';
   }
   if (Constants.appOwnership === 'expo') {
     throw new Error('Remote push notifications require a Jangi development or production build; Expo Go does not support them.');
@@ -38,6 +47,10 @@ export async function enableChatNotifications() {
 export async function disableChatNotifications() {
   const token = await getStoredItem('chatPushToken');
   if (!token) return;
+  if (Platform.OS === 'web') {
+    await deleteStoredItem('chatPushToken');
+    return;
+  }
   await api('/notifications/push-token', {
     method: 'DELETE',
     body: JSON.stringify({ token }),
@@ -46,5 +59,20 @@ export async function disableChatNotifications() {
 }
 
 export async function sendChatNotificationTest() {
+  if (Platform.OS === 'web') {
+    if (await getStoredItem('chatPushToken') !== 'web-browser'
+      || globalThis.Notification?.permission !== 'granted') {
+      throw new Error('Enable browser notifications before sending a test alert.');
+    }
+    const notification = new globalThis.Notification('Jangi notifications are working', {
+      body: 'This browser can show incoming group-call alerts.',
+      tag: 'jangi-notification-test',
+    });
+    notification.onclick = () => {
+      notification.close();
+      window.focus();
+    };
+    return { browser: true };
+  }
   return api('/notifications/push-test', { method: 'POST', body: JSON.stringify({}) });
 }
