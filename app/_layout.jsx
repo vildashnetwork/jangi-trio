@@ -10,6 +10,7 @@ import { authenticateWebBiometric, disableWebBiometric } from '../src/web-biomet
 import { ThemeProvider, useAppTheme } from '../src/theme';
 import { CelebrationProvider } from '../src/celebration';
 import { ChatCallProvider } from '../src/chat-call-manager';
+import PwaInstallPrompt from '../src/pwa-install-prompt';
 
 function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
   const segments = useSegments();
@@ -30,34 +31,37 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
 
   if (locked) {
     return (
-      <View style={[styles.lockScreen, { backgroundColor: colors.background }]}>
-        <View style={[styles.lockIcon, { backgroundColor: `${colors.accent}18` }]}>
-          <Ionicons name={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'} size={54} color={colors.accent} />
-        </View>
-        <Text style={[styles.lockTitle, { color: colors.text }]}>Unlock Jangi Management</Text>
-        <Text style={[styles.lockDescription, { color: colors.muted }]}>
-          {Platform.OS === 'web'
-            ? 'Face ID is used first when supported. Your device controls fallback, such as a PIN; your face data stays on your device.'
-            : 'Verify with your device biometrics to access the app.'}
-        </Text>
-        {unlockError ? <Text style={[styles.lockError, { color: colors.danger }]}>{unlockError}</Text> : null}
-        <Pressable
-          onPress={onUnlock}
-          accessibilityRole="button"
-          accessibilityLabel={Platform.OS === 'web' ? 'Unlock with device passkey' : 'Unlock with biometrics'}
-          style={({ pressed }) => [styles.unlockButton, { backgroundColor: colors.accent }, pressed && styles.unlockPressed]}
-        >
-          <Ionicons name={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'} size={21} color={colors.background} />
-          <Text style={[styles.unlockButtonText, { color: colors.background }]}>
-            {Platform.OS === 'web' ? 'Unlock with device passkey' : 'Unlock with biometrics'}
+      <>
+        <View style={[styles.lockScreen, { backgroundColor: colors.background }]}>
+          <View style={[styles.lockIcon, { backgroundColor: `${colors.accent}18` }]}>
+            <Ionicons name={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'} size={54} color={colors.accent} />
+          </View>
+          <Text style={[styles.lockTitle, { color: colors.text }]}>Unlock Jangi Management</Text>
+          <Text style={[styles.lockDescription, { color: colors.muted }]}>
+            {Platform.OS === 'web'
+              ? 'Face ID is used first when supported. Your device controls fallback, such as a PIN; your face data stays on your device.'
+              : 'Verify with your device biometrics to access the app.'}
           </Text>
-        </Pressable>
-        {Platform.OS === 'web' ? (
-          <Pressable onPress={signOut} accessibilityRole="button" style={styles.signOutButton}>
-            <Text style={[styles.signOutText, { color: colors.muted }]}>Sign out and reset passkey</Text>
+          {unlockError ? <Text style={[styles.lockError, { color: colors.danger }]}>{unlockError}</Text> : null}
+          <Pressable
+            onPress={onUnlock}
+            accessibilityRole="button"
+            accessibilityLabel={Platform.OS === 'web' ? 'Unlock with device passkey' : 'Unlock with biometrics'}
+            style={({ pressed }) => [styles.unlockButton, { backgroundColor: colors.accent }, pressed && styles.unlockPressed]}
+          >
+            <Ionicons name={Platform.OS === 'web' ? 'scan-outline' : 'finger-print'} size={21} color={colors.background} />
+            <Text style={[styles.unlockButtonText, { color: colors.background }]}>
+              {Platform.OS === 'web' ? 'Unlock with device passkey' : 'Unlock with biometrics'}
+            </Text>
           </Pressable>
-        ) : null}
-      </View>
+          {Platform.OS === 'web' ? (
+            <Pressable onPress={signOut} accessibilityRole="button" style={styles.signOutButton}>
+              <Text style={[styles.signOutText, { color: colors.muted }]}>Sign out and reset passkey</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        <PwaInstallPrompt />
+      </>
     );
   }
 
@@ -65,6 +69,7 @@ function AppShell({ locked, unlockError, onUnlock, onSignOut }) {
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <AppHeader visible={showHeader} />
       <Stack screenOptions={{ headerShown: false }} />
+      <PwaInstallPrompt />
     </View>
   );
 }

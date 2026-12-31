@@ -121,17 +121,17 @@ function CallControls({ colors, call, currentUserId, onLeave, onEnd }) {
   );
 }
 
-function MiniCallBar({ call, hidden, onRestore, onLeave }) {
+function MiniCallBar({ call, colors, hidden, onRestore, onLeave }) {
   if (hidden) return null;
   return (
-    <View style={styles.miniCall}>
+    <View style={[styles.miniCall, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Pressable onPress={onRestore} style={styles.miniCallMain} accessibilityRole="button" accessibilityLabel="Restore group call">
-        <Ionicons name="videocam" size={19} color="#FFFFFF" />
+        <Ionicons name="videocam" size={19} color={colors.accent} />
         <View style={styles.miniCallCopy}>
-          <Text style={styles.miniCallTitle}>Jangi group call</Text>
-          <Text style={styles.miniCallSubtitle}>{call.participants.length} of 3 participants</Text>
+          <Text style={[styles.miniCallTitle, { color: colors.text }]}>Jangi group call</Text>
+          <Text style={[styles.miniCallSubtitle, { color: colors.muted }]}>{call.participants.length} of 3 participants</Text>
         </View>
-        <Ionicons name="chevron-up" size={20} color="#FFFFFF" />
+        <Ionicons name="chevron-up" size={20} color={colors.muted} />
       </Pressable>
       <Pressable onPress={onLeave} style={styles.miniLeave} accessibilityRole="button" accessibilityLabel="Leave group call">
         <Ionicons name="call" size={18} color="#FFFFFF" />
@@ -146,14 +146,14 @@ function CallRoomView({ visible, minimized, call, currentUserId, colors, manager
       <View style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={[styles.header, { backgroundColor: colors.header }]}>
           <View style={styles.headerCopy}>
-            <Text style={styles.headerTitle}>Jangi group call</Text>
-            <Text style={styles.headerSubtitle}>{call.participants.length} of 3 participants</Text>
+            <Text style={[styles.headerTitle, { color: colors.headerText }]}>Jangi group call</Text>
+            <Text style={[styles.headerSubtitle, { color: colors.muted }]}>{call.participants.length} of 3 participants</Text>
           </View>
           <Pressable onPress={onMinimize} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Minimize group call">
-            <Ionicons name="chevron-down" size={25} color="#FFFFFF" />
+            <Ionicons name="chevron-down" size={25} color={colors.headerText} />
           </Pressable>
           <Pressable onPress={onLeave} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Leave group call">
-            <Ionicons name="close" size={24} color="#FFFFFF" />
+            <Ionicons name="close" size={24} color={colors.headerText} />
           </Pressable>
         </View>
         {managerError ? <Text style={[styles.connectionError, { color: colors.danger }]}>{managerError}</Text> : null}
@@ -216,14 +216,14 @@ export default function ChatVideoCallRoom({
           <View style={[styles.screen, { backgroundColor: colors.background }]}>
             <View style={[styles.header, { backgroundColor: colors.header }]}>
               <View style={styles.headerCopy}>
-                <Text style={styles.headerTitle}>Jangi group call</Text>
-                <Text style={styles.headerSubtitle}>{call.participants.length} of 3 participants</Text>
+                <Text style={[styles.headerTitle, { color: colors.headerText }]}>Jangi group call</Text>
+                <Text style={[styles.headerSubtitle, { color: colors.muted }]}>{call.participants.length} of 3 participants</Text>
               </View>
               <Pressable onPress={onMinimize} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Minimize group call">
-                <Ionicons name="chevron-down" size={25} color="#FFFFFF" />
+                <Ionicons name="chevron-down" size={25} color={colors.headerText} />
               </Pressable>
               <Pressable onPress={onLeave} style={styles.closeButton} accessibilityRole="button" accessibilityLabel="Leave group call">
-                <Ionicons name="close" size={24} color="#FFFFFF" />
+                <Ionicons name="close" size={24} color={colors.headerText} />
               </Pressable>
             </View>
             {connectionError || managerError
@@ -231,7 +231,7 @@ export default function ChatVideoCallRoom({
               : <ActivityIndicator color={colors.accent} />}
           </View>
         </Modal>
-        {minimized ? <MiniCallBar call={call} hidden={hidden} onRestore={onRestore} onLeave={onLeave} /> : null}
+        {minimized ? <MiniCallBar call={call} colors={colors} hidden={hidden} onRestore={onRestore} onLeave={onLeave} /> : null}
       </>
     );
   }
@@ -261,23 +261,23 @@ export default function ChatVideoCallRoom({
         onLeave={onLeave}
         onEnd={onEnd}
       />
-      {minimized ? <MiniCallBar call={call} hidden={hidden} onRestore={onRestore} onLeave={onLeave} /> : null}
+      {minimized ? <MiniCallBar call={call} colors={colors} hidden={hidden} onRestore={onRestore} onLeave={onLeave} /> : null}
     </LiveKitRoom>
   );
 }
 
 const styles = StyleSheet.create({
-  miniCall: { position: 'absolute', zIndex: 1000, elevation: 24, right: 14, bottom: 86, width: 290, minHeight: 62, flexDirection: 'row', alignItems: 'center', borderRadius: 17, backgroundColor: '#075E54', padding: 7, shadowColor: '#000000', shadowOpacity: 0.24, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
+  miniCall: { position: 'absolute', zIndex: 1000, elevation: 24, right: 14, bottom: 86, width: 290, minHeight: 62, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 17, padding: 7, shadowColor: '#000000', shadowOpacity: 0.24, shadowRadius: 14, shadowOffset: { width: 0, height: 6 } },
   miniCallMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 8, paddingVertical: 6 },
   miniCallCopy: { flex: 1, minWidth: 0 },
-  miniCallTitle: { color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
-  miniCallSubtitle: { color: '#D7F4EC', fontSize: 10, marginTop: 2 },
+  miniCallTitle: { fontSize: 12, fontWeight: '900' },
+  miniCallSubtitle: { fontSize: 10, marginTop: 2 },
   miniLeave: { width: 43, height: 43, alignItems: 'center', justifyContent: 'center', borderRadius: 23, backgroundColor: '#D73A49' },
   screen: { flex: 1 },
   header: { minHeight: 72, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, paddingTop: 16, paddingBottom: 10 },
   headerCopy: { flex: 1, gap: 3 },
-  headerTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
-  headerSubtitle: { color: '#E1F2EE', fontSize: 12 },
+  headerTitle: { fontSize: 17, fontWeight: '800' },
+  headerSubtitle: { fontSize: 12 },
   closeButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
   connectionError: { paddingHorizontal: 16, paddingVertical: 8, fontSize: 12 },
   participantList: { flex: 1 },
