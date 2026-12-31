@@ -11,6 +11,15 @@ import { DEFAULT_JANGI_PLANS, ensureJangiPlans } from '../src/services/jangiPlan
 const secret = 'x'.repeat(32);
 const req = () => ({ headers: { authorization: `Bearer ${jwt.sign({ sub: '1' }, secret)}` } });
 
+test('production trusts the Render proxy so rate limits use each client IP', () => {
+  const app = createApp({
+    NODE_ENV: 'production',
+    CORS_ORIGIN: 'https://jangi-management-web.onrender.com',
+    JWT_ACCESS_SECRET: secret,
+  });
+  assert.equal(app.get('trust proxy'), 1);
+});
+
 test('health and 404', async () => {
   const server = createApp({ NODE_ENV: 'test', CORS_ORIGIN: 'http://a' }).listen(0);
   const url = `http://localhost:${server.address().port}`;
