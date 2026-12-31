@@ -20,6 +20,16 @@ test('production trusts the Render proxy so rate limits use each client IP', () 
   assert.equal(app.get('trust proxy'), 1);
 });
 
+test('a Render deployment trusts its proxy even when NODE_ENV is unset', () => {
+  const app = createApp({
+    NODE_ENV: 'development',
+    RENDER_EXTERNAL_URL: 'https://jangi-trio.onrender.com',
+    CORS_ORIGIN: 'https://jangi-management-web.onrender.com',
+    JWT_ACCESS_SECRET: secret,
+  });
+  assert.equal(app.get('trust proxy'), 1);
+});
+
 test('health and 404', async () => {
   const server = createApp({ NODE_ENV: 'test', CORS_ORIGIN: 'http://a' }).listen(0);
   const url = `http://localhost:${server.address().port}`;

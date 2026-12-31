@@ -23,7 +23,7 @@ import { requireAuth, requirePermission } from './middleware/auth.js';
 
 export function createApp(env, dependencies = {}) {
   const app = express();
-  app.set('trust proxy', env.NODE_ENV === 'production' ? 1 : false);
+  app.set('trust proxy', env.NODE_ENV === 'production' || Boolean(env.RENDER_EXTERNAL_URL) ? 1 : false);
   app.use(helmet());
   app.use(cors({
     origin(origin, callback) {
