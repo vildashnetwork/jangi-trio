@@ -18,6 +18,31 @@ const parseDateInput = (v) => { const [y, m, d] = v.split('-').map(Number); retu
 const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const initials = (name = 'M') => name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
+function WebDateInput({ value, onChange, min, max, disabled, accessibilityLabel, colors }) {
+  return (
+    <input
+      type="date"
+      value={value}
+      min={min}
+      max={max}
+      disabled={disabled}
+      aria-label={accessibilityLabel}
+      onChange={(event) => onChange(event.currentTarget.value)}
+      style={{
+        boxSizing: 'border-box',
+        width: '100%',
+        minHeight: 48,
+        padding: '12px 14px',
+        border: `1px solid ${colors.border}`,
+        borderRadius: 10,
+        color: colors.text,
+        backgroundColor: colors.surface,
+        fontSize: 14,
+      }}
+    />
+  );
+}
+
 function getNextJangiPayoutPosition(cycle, payouts) {
   const payoutByMember = new Map(payouts.map((payout) => [objectId(payout.member), payout]));
   const drawByPosition = new Map((cycle?.drawResults || []).map((draw) => [draw.position, draw]));
@@ -128,6 +153,9 @@ export default function JangiAdmin() {
 
   const cycle = cycles.find((c) => c._id === selectedCycleId);
   const editingCycle = editingCycleId === cycle?._id;
+  const activeCycleEdit = editingCycle && cycle.status === 'active';
+  const cycleDateMin = activeCycleEdit ? undefined : dateInputValue(startOfToday());
+  const cycleDateMax = activeCycleEdit ? dateInputValue(new Date()) : undefined;
   const cycleHasActivity = Boolean(cycle?.drawResults?.length || cycle?.drawResetCount)
     || contributions.some((payment) => objectId(payment.cycle) === String(cycle?._id));
   const participants = cycle?.participants || [];
@@ -415,9 +443,8 @@ export default function JangiAdmin() {
 
   const openDatePicker = () => {
     const value = parseDateInput(startDate);
-    const activeEdit = editingCycle && cycle.status === 'active';
-    const minimumDate = activeEdit ? undefined : startOfToday();
-    const maximumDate = activeEdit ? new Date() : undefined;
+    const minimumDate = activeCycleEdit ? undefined : startOfToday();
+    const maximumDate = activeCycleEdit ? new Date() : undefined;
     if (Platform.OS === 'android') {
       DateTimePickerAndroid.open({ value, mode: 'date', display: 'calendar', minimumDate, maximumDate, onValueChange: (_e, d) => setStartDate(dateInputValue(d)) });
       return;
@@ -643,10 +670,22 @@ export default function JangiAdmin() {
                   <View style={s.card}>
                     <Text style={s.section}>{editingCycle ? 'Edit cycle' : 'Schedule a cycle'}</Text>
                     <TextInput value={cycleName} onChangeText={setCycleName} placeholder={editingCycle ? 'Cycle name' : 'Cycle name, e.g. January 2027 Jangi'} placeholderTextColor={colors.muted} accessibilityLabel="Cycle name" style={s.input} />
-                    <Pressable onPress={openDatePicker} disabled={busy || (editingCycle && cycleHasActivity)} style={[s.input, s.between, editingCycle && cycleHasActivity && s.disabled]} accessibilityRole="button" accessibilityLabel={`Start date, ${startDate}`}>
-                      <Text style={s.name}>Starts {startDate}</Text>
-                      <Ionicons name="calendar-outline" size={20} color={colors.accent} />
-                    </Pressable>
+                    {Platform.OS === 'web' ? (
+                      <WebDateInput
+                        value={startDate}
+                        min={cycleDateMin}
+                        max={cycleDateMax}
+                        disabled={busy || (editingCycle && cycleHasActivity)}
+                        accessibilityLabel="Cycle start date"
+                        colors={colors}
+                        onChange={setStartDate}
+                      />
+                    ) : (
+                      <Pressable onPress={openDatePicker} disabled={busy || (editingCycle && cycleHasActivity)} style={[s.input, s.between, editingCycle && cycleHasActivity && s.disabled]} accessibilityRole="button" accessibilityLabel={`Start date, ${startDate}`}>
+                        <Text style={s.name}>Starts {startDate}</Text>
+                        <Ionicons name="calendar-outline" size={20} color={colors.accent} />
+                      </Pressable>
+                    )}
                     <Text style={s.helper}>
                       {editingCycle && cycleHasActivity
                         ? 'This cycle has draws or payments. You can rename it, but its dates are locked.'
@@ -802,10 +841,22 @@ export default function JangiAdmin() {
                               accessibilityLabel={`Payout amount for ${draw.member?.name || 'member'}`}
                               style={s.input}
                             />
-                            <Pressable onPress={openPayoutDatePicker} style={[s.input, s.between]} accessibilityRole="button">
-                              <Text style={s.name}>Scheduled {payoutDraft.scheduledDate.toLocaleDateString()}</Text>
-                              <Ionicons name="calendar-outline" size={20} color={colors.accent} />
-                            </Pressable>
+                            {Platform.OS === 'web' ? (
+                              <WebDateInput
+                                value={dateInputValue(payoutDraft.scheduledDate)}
+                                min={dateInputValue(startOfToday())}
+                                accessibilityLabel={`Payout date for ${draw.member?.name || 'member'}`}
+                                colors={colors}
+                                onChange={(value) => {
+                                  if (value) setPayoutDraft((current) => current && ({ ...current, scheduledDate: parseDateInput(value) }));
+                                }}
+                              />
+                            ) : (
+                              <Pressable onPress={openPayoutDatePicker} style={[s.input, s.between]} accessibilityRole="button">
+                                <Text style={s.name}>Scheduled {payoutDraft.scheduledDate.toLocaleDateString()}</Text>
+                                <Ionicons name="calendar-outline" size={20} color={colors.accent} />
+                              </Pressable>
+                            )}
                             <View style={s.actions}>
                               <View style={s.flex}><Button label="Save payout" disabled={busy} onPress={savePayoutSchedule} /></View>
                               <View style={s.flex}><Button label="Cancel" variant="outline" disabled={busy} onPress={() => setPayoutDraft(null)} /></View>
